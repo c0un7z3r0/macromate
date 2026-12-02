@@ -1,0 +1,168 @@
+#pragma once
+
+#include <cstdint>
+#include <stddef.h>
+#include <string>
+
+#include "base_device_proto.hpp"
+#include "device_config_structs.hpp"
+#include "device_config_values_parser.hpp"
+#include "device_structs.hpp"
+
+class Protocol_8890 :BaseDeviceProto {
+    public:
+        static constexpr uint16_t vendor_id = 0x1189;
+        static constexpr uint16_t product_id = 0x8890;
+
+        static constexpr uint8_t start_led[] = {
+            // 0x03, 0xa1, layer
+            0x03, 0xa1, 0x00
+        };
+
+        static constexpr uint8_t set_led[] = {
+            // 0x03, 0xb0, 0x18, mode
+            0x03, 0xb0, 0x18, 0x00
+        };
+
+        static constexpr uint8_t end_led[] = {
+            0x03, 0xaa, 0xa1
+        };
+
+        static constexpr uint8_t start_key_bind[] = {
+            // 0x03, 0xfe, layer, 0x01, 0x01
+            0x03, 0xfe, 0x00, 0x01, 0x01
+        };
+
+        static constexpr uint8_t key_bind[] = {
+            // keyboard:    0x03, key_id, (layer[1..3] << 4) | type of expansion(1), length of expansion, num in expansion list, modifiers, code
+            // media:       0x03, key_id, (layer[1..3] << 4) | type of expansion(2), low,                 high
+            // mouse move:  0x03, key_id, (layer[1..3] << 4) | type of expansion(3), 0x00,                x,                     y,         0x00,        modifiers
+            // mouse drag:  0x03, key_id, (layer[1..3] << 4) | type of expansion(3), buttons,             x,                     y,         0x00,        modifiers
+            // mouse click: 0x03, key_id, (layer[1..3] << 4) | type of expansion(3), buttons,             0x00,                  0x00,      0x00,        modifiers
+            // mouse wheel: 0x03, key_id, (layer[1..3] << 4) | type of expansion(3), 0x00,                0x00,                  0x00,      wheel delta, modifiers
+            0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+
+        static constexpr uint8_t end_key_bind[] = {
+            0x03, 0xaa, 0xaa
+        };
+
+        static DevicePacket make_device_type_packet() {
+            // Для 0x8890 этот пакет не нужен
+            return DevicePacket{};
+        }
+
+        static void parse_device_type_response(uint8_t* response, DeviceType& device_type) {
+            device_type.num_keys = 0;
+            device_type.num_encoders = 0;
+        }
+
+        static DevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
+            // Для 0x8890 этот пакет не нужен
+            return DevicePacket{};
+        }
+
+        static void parse_read_config_response(uint8_t* response, size_t size, std::string& key_value) { }
+
+        static DevicePacket make_start_led_packet(uint8_t layer) {
+            auto packet = get_packet(start_led);
+            packet[2] = layer;
+            return packet;
+        }
+
+        static DevicePacket make_set_led_packet(uint8_t layer, LedMode mode, LedColor color) {
+            uint8_t mode_byte = static_cast<uint8_t>(mode);
+            if (mode_byte > 2) {
+                mode_byte = 2;
+            }
+            auto packet = get_packet(set_led);
+            packet[3] = mode_byte;
+            return packet;
+        }
+
+        static DevicePacket make_end_led_packet() {
+            return get_packet(end_led);
+        }
+
+        static DevicePacket make_start_key_bind_packet(uint8_t layer) {
+            auto packet = get_packet(start_key_bind);
+            packet[2] = layer;
+            return packet;
+        }
+
+        static std::vector<DevicePacket> make_key_bind_packet(KeyConfigObject& object, uint8_t layer) {
+            // keyboard:    0x03, key_id, (layer[1..3] << 4) | type of expansion(1), length of expansion, num in expansion list, modifiers, code
+            // media:       0x03, key_id, (layer[1..3] << 4) | type of expansion(2), low,                 high
+            // mouse move:  0x03, key_id, (layer[1..3] << 4) | type of expansion(3), 0x00,                x,                     y,         0x00,        modifiers
+            // mouse drag:  0x03, key_id, (layer[1..3] << 4) | type of expansion(3), buttons,             x,                     y,         0x00,        modifiers
+            // mouse click: 0x03, key_id, (layer[1..3] << 4) | type of expansion(3), buttons,             0x00,                  0x00,      0x00,        modifiers
+            // mouse wheel: 0x03, key_id, (layer[1..3] << 4) | type of expansion(3), 0x00,                0x00,                  0x00,      wheel delta, modifiers
+            
+            std::vector<DevicePacket> result;
+            result.reserve(object.keys.size());
+            uint8_t exp_len = static_cast<uint8_t>(object.keys.size());
+            uint8_t exp_num = 1;
+            for (auto key : object.keys) {
+                auto packet = get_packet(key_bind);
+                packet[1] = object.key_id;
+                uint8_t exp_type = 0;
+                switch (key.type) {
+                case KeyConfigSubObjectType::UNKNOWN_TYPE:
+                default:
+                    continue;
+                case KeyConfigSubObjectType::MODIFIER:
+                case KeyConfigSubObjectType::KEYBOARD:
+                    exp_type = static_cast<uint8_t>(KeyType::WellKnownKey);
+                    break;
+                case KeyConfigSubObjectType::DRAG:
+                case KeyConfigSubObjectType::MOVE:
+                case KeyConfigSubObjectType::CLICK:
+                case KeyConfigSubObjectType::WHEEL:
+                    exp_type = static_cast<uint8_t>(KeyType::Mouse);
+                    break;
+                case KeyConfigSubObjectType::MULTIMEDIA:
+                    exp_type = static_cast<uint8_t>(KeyType::MultimediaKey);
+                    break;
+                }
+                packet[2] = (layer << 4) | exp_type;
+
+                if (exp_type == static_cast<uint8_t>(KeyType::WellKnownKey)) {
+                    // keyboard:    0x03, key_id, (layer[1..3] << 4) | type of expansion(1), length of expansion, num in expansion list, modifiers, code
+                    packet[3] = exp_len;
+                    packet[4] = exp_num;
+                    packet[5] = key.modifier;
+                    packet[6] = key.keyboard;
+                } else if (exp_type == static_cast<uint8_t>(KeyType::MultimediaKey)) {
+                    // media:       0x03, key_id, (layer[1..3] << 4) | type of expansion(2), low,                 high
+                    uint16_t* media_code = reinterpret_cast<uint16_t*>(&packet[3]);
+                    *media_code = key.multimedia;
+                } else {
+                    // mouse move:  0x03, key_id, (layer[1..3] << 4) | type of expansion(3), 0x00,                x,                     y,         0x00,        modifiers
+                    // mouse drag:  0x03, key_id, (layer[1..3] << 4) | type of expansion(3), buttons,             x,                     y,         0x00,        modifiers
+                    // mouse click: 0x03, key_id, (layer[1..3] << 4) | type of expansion(3), buttons,             0x00,                  0x00,      0x00,        modifiers
+                    // mouse wheel: 0x03, key_id, (layer[1..3] << 4) | type of expansion(3), 0x00,                0x00,                  0x00,      wheel delta, modifiers
+                    if (key.type == KeyConfigSubObjectType::CLICK || key.type == KeyConfigSubObjectType::DRAG) {
+                        packet[3] = key.click_codes;
+                    }
+                    if (key.type == KeyConfigSubObjectType::MOVE || key.type == KeyConfigSubObjectType::DRAG) {
+                        packet[4] = static_cast<int8_t>(key.num1);
+                        packet[5] = static_cast<int8_t>(key.num2);
+                    }
+                    if (key.type == KeyConfigSubObjectType::WHEEL) {
+                        packet[6] = static_cast<int8_t>(key.num1);
+                    }
+                    packet[7] = key.modifier;
+                }
+
+                result.emplace_back(packet);
+                
+                exp_num++;
+            }
+            
+            return result;
+        }
+
+        static std::vector<DevicePacket> make_end_key_bind_packets() {
+            return make_packet_sequence(end_key_bind);
+        }
+};

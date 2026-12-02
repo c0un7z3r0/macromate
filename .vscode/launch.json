@@ -1,0 +1,19 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "CMake + LLDB: Debug",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${command:cmake.launchTargetPath}",
+            //"args": ["read", "-v", "0x1189", "-p", "0x8842", "filename"],
+            "args": ["interactive", "-f"],
+            //"args": ["led", "1", "press", "cyan"],
+            //"args": ["led", "2", "press", "blue"],
+            //"args": ["led", "3", "press", "purple"],
+            "cwd": "${workspaceFolder}",
+            "expressions": "native",
+            "preLaunchTask": "CMake: build"
+        }
+    ]
+}
