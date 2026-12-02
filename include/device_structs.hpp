@@ -319,7 +319,7 @@ struct __attribute__((packed)) KeyModAndCodeData {
     uint8_t key_mod;    // 11
     uint8_t key_code;   // 12
 
-    void appendTo(std::string& str) {
+    void appendTo(std::string& str) const {
         if (key_mod && key_code) {
             append_key_mod_to(str, key_mod);
             str.append("-");
@@ -345,7 +345,7 @@ struct __attribute__((packed)) MultimediaKeyData {
     uint8_t header_01;  // 10
     uint16_t key_code;  // 11-12
 
-    void append_to(std::string& str) {
+    void append_to(std::string& str) const {
         if (key_code > 0) {
             append_multimedia_key_code_to(str, key_code);
         }
@@ -360,7 +360,7 @@ struct __attribute__((packed)) MouseData {
     int8_t move_y;      // 14
     int8_t wheel;       // 15
 
-    void append_to(std::string& str) {
+    void append_to(std::string& str) const {
         if (!key_mod && key_code && !move_x && !move_y && !wheel) {
             // Click
             append_mouse_click_code_to(str, key_code);
@@ -399,7 +399,7 @@ struct __attribute__((packed)) MouseData {
 
 class KeyMappingWrapper {
     public:
-        KeyMappingWrapper(KeyMappingResponseData* data) {
+        KeyMappingWrapper(const KeyMappingResponseData* data) {
             this->data = data;
         }
 
@@ -407,16 +407,16 @@ class KeyMappingWrapper {
             return static_cast<int>(std::byteswap(data->delay_be));
         }
 
-        WellKnownKeyData* well_known_key_data() {
-            return reinterpret_cast<WellKnownKeyData*>(&data->tail);
+        const WellKnownKeyData* well_known_key_data() {
+            return reinterpret_cast<const WellKnownKeyData*>(&data->tail);
         }
-        MultimediaKeyData* multimedia_key_data() {
-            return reinterpret_cast<MultimediaKeyData*>(&data->tail);
+        const MultimediaKeyData* multimedia_key_data() {
+            return reinterpret_cast<const MultimediaKeyData*>(&data->tail);
         }
-        MouseData* mouse_data() {
-            return reinterpret_cast<MouseData*>(&data->tail);
+        const MouseData* mouse_data() {
+            return reinterpret_cast<const MouseData*>(&data->tail);
         }
 
     private:
-        KeyMappingResponseData* data = nullptr;
+        const KeyMappingResponseData* data = nullptr;
 };

@@ -371,7 +371,7 @@ private:
                     parse_layer_knob(layer.knobs[knob_idx], key_id, result);
                 }
             } else {
-                for (uint8_t knob_idx = 0; knob_idx < layer.knobs.size() - 1; ++knob_idx) {
+                for (uint8_t knob_idx = 0; knob_idx < layer.knobs.size(); ++knob_idx) {
                     uint8_t key_id = knob_idx * 3 + layer.buttons.values.size() + 1;
                     parse_layer_knob(layer.knobs[knob_idx], key_id, result);
                 }

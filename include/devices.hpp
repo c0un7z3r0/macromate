@@ -96,7 +96,7 @@ static int write_device_config(uint16_t vid, uint16_t pid, std::string& file_nam
 
 static int program_led(uint16_t vid, uint16_t pid, uint8_t layer, LedMode mode, LedColor color) {
     try {
-        auto devicePtr = DeviceFactory::enumerate_and_create(0, 0);
+        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid);
 
         devicePtr->program_led(layer, mode, color);
     } catch (std::runtime_error& re) {

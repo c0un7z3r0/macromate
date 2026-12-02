@@ -11,7 +11,7 @@
 #include "device_structs.hpp"
 #include "logger.hpp"
 
-class Protocol_8840 :BaseDeviceProto {
+class Protocol_8840 : BaseDeviceProto {
     public:
         static constexpr uint16_t vendor_id = 0x1189;
         static constexpr uint16_t product_id = 0x8840;
@@ -64,7 +64,7 @@ class Protocol_8840 :BaseDeviceProto {
             return get_packet(device_type);
         }
 
-        static void parse_device_type_response(uint8_t* response, DeviceType& device_type) {
+        static void parse_device_type_response(const uint8_t* response, DeviceType& device_type) {
             device_type.num_keys = response[2];
             device_type.num_encoders = response[3];
             LOG_D("Разбор типа устройства: клавиши {} энкодеры {}", device_type.num_keys, device_type.num_encoders);
@@ -82,8 +82,8 @@ class Protocol_8840 :BaseDeviceProto {
             return packet;
         }
 
-        static void parse_read_config_response(uint8_t* response, size_t size, std::string& key_value) {
-            KeyMappingResponseData* data = reinterpret_cast<KeyMappingResponseData*>(response);
+        static void parse_read_config_response(const uint8_t* response, size_t size, std::string& key_value) {
+            const KeyMappingResponseData* data = reinterpret_cast<const KeyMappingResponseData*>(response);
             if (size < 65) {
                 return;
             }
@@ -224,7 +224,6 @@ class Protocol_8840 :BaseDeviceProto {
                 uint16_t* media_code = reinterpret_cast<uint16_t*>(&packet[11]);
                 *media_code = base_key.multimedia;
                 break;
-                    
             }
 
             if (packet[4] == static_cast<uint8_t>(KeyType::WellKnownKey)) {

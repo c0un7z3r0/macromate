@@ -9,7 +9,7 @@
 #include "device_config_values_parser.hpp"
 #include "device_structs.hpp"
 
-class Protocol_8890 :BaseDeviceProto {
+class Protocol_8890 : BaseDeviceProto {
     public:
         static constexpr uint16_t vendor_id = 0x1189;
         static constexpr uint16_t product_id = 0x8890;

@@ -2,7 +2,7 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "CMake + LLDB: Debug",
+            "name": "CMake + LLDB: Debug App",
             "type": "lldb",
             "request": "launch",
             "program": "${command:cmake.launchTargetPath}",
@@ -11,6 +11,18 @@
             //"args": ["led", "1", "press", "cyan"],
             //"args": ["led", "2", "press", "blue"],
             //"args": ["led", "3", "press", "purple"],
+            "cwd": "${workspaceFolder}",
+            "expressions": "native",
+            "preLaunchTask": "CMake: build"
+        },
+        {
+            "name": "CMake + LLDB: Debug Tests",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${command:cmake.buildDirectory}/macromate_tests",
+            "args": [
+                "--gtest_filter=*"
+            ],
             "cwd": "${workspaceFolder}",
             "expressions": "native",
             "preLaunchTask": "CMake: build"
