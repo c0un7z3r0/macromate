@@ -140,10 +140,11 @@ TEST(BasicConfigTests, DeviceConfigTest) {
     EXPECT_EQ(parsing_result.size(), 1);
     auto layer = *parsing_result.begin();
     EXPECT_EQ(layer.size(), 7);
-    //std::cout << "size l=" << layer.size() << "\n";
-    //for (auto v : layer) {
-    //    for (auto w : v.keys) {
-    //        std::cout << "type:" << (int)w.type << "\n";
-    //    }
-    //}
+    EXPECT_EQ(layer[0].keys.begin()->type, KeyConfigSubObjectType::KEYBOARD);
+    EXPECT_EQ(layer[1].keys.begin()->type, KeyConfigSubObjectType::KEYBOARD);
+    EXPECT_EQ(layer[2].keys.begin()->type, KeyConfigSubObjectType::KEYBOARD);
+    EXPECT_EQ(layer[3].keys.begin()->type, KeyConfigSubObjectType::KEYBOARD);
+    EXPECT_EQ(layer[4].keys.begin()->type, KeyConfigSubObjectType::MULTIMEDIA);
+    EXPECT_EQ(layer[5].keys.begin()->type, KeyConfigSubObjectType::MULTIMEDIA);
+    EXPECT_EQ(layer[6].keys.begin()->type, KeyConfigSubObjectType::MULTIMEDIA);
 }
