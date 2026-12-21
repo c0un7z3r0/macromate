@@ -13,6 +13,8 @@
 #include <utility>
 
 #include "device_config_structs.hpp"
+#include "device_layout.hpp"
+#include "device_registry.hpp"
 #include "device_structs.hpp"
 #include "logger.hpp"
 #include "magic_enum/magic_enum.hpp"
@@ -100,15 +102,21 @@ inline bool is_keyboard_action(KeyConfigSubObjectType type) {
 // Общие проверки перед записью в поля HID-пакета, в том числе при
 // прямом вызове кодировщика без текстового парсера.
 inline void validate_key_config(const KeyConfigObject& object, uint8_t layer,
-                                uint8_t max_layers, size_t max_macro_length) {
-    if (layer == 0 || layer > max_layers || object.key_id == 0) {
+                                const DeviceCapabilities& capabilities) {
+    if (!capabilities.write_config) {
+        throw std::runtime_error("Запись конфигурации не поддерживается устройством.");
+    }
+    if (layer == 0 || layer > capabilities.max_layers || object.key_id == 0) {
         throw std::runtime_error("Недопустимый номер слоя или клавиши.");
     }
-    if (object.keys.empty() || object.keys.size() > max_macro_length) {
+    if (object.keys.empty() || object.keys.size() > capabilities.max_macro_length) {
         throw std::runtime_error("Недопустимая длина последовательности макроса.");
     }
     if (object.delay < 0 || object.delay > std::numeric_limits<uint16_t>::max()) {
         throw std::runtime_error("Задержка макроса должна быть в диапазоне 0..65535 мс.");
+    }
+    if (object.delay != 0 && !capabilities.macro_delay) {
+        throw std::runtime_error("Запись задержки макроса не поддерживается устройством.");
     }
     const auto fits_byte = [](int value) {
         return value >= std::numeric_limits<int8_t>::min() &&
@@ -118,8 +126,19 @@ inline void validate_key_config(const KeyConfigObject& object, uint8_t layer,
         switch (key.type) {
         case KeyConfigSubObjectType::MODIFIER:
         case KeyConfigSubObjectType::KEYBOARD:
+            if (!capabilities.keyboard) {
+                throw std::runtime_error("Клавиатурные макросы не поддерживаются устройством.");
+            }
+            break;
         case KeyConfigSubObjectType::MULTIMEDIA:
+            if (!capabilities.multimedia) {
+                throw std::runtime_error("Мультимедийные команды не поддерживаются устройством.");
+            }
+            break;
         case KeyConfigSubObjectType::CLICK:
+            if (!capabilities.mouse) {
+                throw std::runtime_error("Команды мыши не поддерживаются устройством.");
+            }
             break;
         case KeyConfigSubObjectType::MOVE:
         case KeyConfigSubObjectType::DRAG:
@@ -128,6 +147,9 @@ inline void validate_key_config(const KeyConfigObject& object, uint8_t layer,
             }
             [[fallthrough]];
         case KeyConfigSubObjectType::WHEEL:
+            if (!capabilities.mouse) {
+                throw std::runtime_error("Команды мыши не поддерживаются устройством.");
+            }
             if (!fits_byte(key.num1)) {
                 throw std::runtime_error("Значение мыши выходит за пределы int8_t.");
             }
@@ -420,37 +442,22 @@ private:
         result.push_back(std::move(command));
     }
 
-    void parse_layer_knob(const Knob& knob, uint8_t key_id, KeyConfigLayer& result) {
-        parse_layer_button(knob.ccw, key_id, result);
-        parse_layer_button(knob.press, static_cast<uint8_t>(key_id + 1), result);
-        parse_layer_button(knob.cw, static_cast<uint8_t>(key_id + 2), result);
+    void parse_layer_knob(const Knob& knob, EncoderKeyIds ids, KeyConfigLayer& result) {
+        parse_layer_button(knob.ccw, ids.ccw, result);
+        parse_layer_button(knob.press, ids.press, result);
+        parse_layer_button(knob.cw, ids.cw, result);
     }
 
     void parse_config_layer(const Layer& layer, KeyConfigLayer& result) {
-        // Проверяем до вычисления идентификаторов и преобразования к uint8_t.
-        constexpr auto max_id = std::numeric_limits<uint8_t>::max();
-        const auto buttons = layer.buttons.values.size();
-        const auto knobs = layer.knobs.size();
-        if (buttons > max_id || knobs > (max_id - buttons) / 3) {
-            throw std::runtime_error("Слишком много назначений на одном слое.");
+        // Use the vectors' logical shape, as before, allowing skipped
+        // assignments and avoiding assumptions from unverified metadata.
+        const DeviceLayout layout(layer.buttons.values.size(), layer.knobs.size());
+        for (size_t index = 0; index < layout.button_count(); ++index) {
+            parse_layer_button(layer.buttons.values[index], layout.button_id(index), result);
         }
-
-        for (size_t btn_idx = 0; btn_idx < buttons; ++btn_idx) {
-            parse_layer_button(layer.buttons.values[btn_idx],
-                               static_cast<uint8_t>(btn_idx + 1), result);
-        }
-        if (buttons == 12 && knobs == 4) {
-            // Энкодер 4 соответствует HID ID 13..15.
-            parse_layer_knob(layer.knobs.back(), static_cast<uint8_t>(buttons + 1), result);
-            for (size_t knob_idx = 0; knob_idx < knobs - 1; ++knob_idx) {
-                parse_layer_knob(layer.knobs[knob_idx],
-                                 static_cast<uint8_t>(buttons + 4 + knob_idx * 3), result);
-            }
-        } else {
-            for (size_t knob_idx = 0; knob_idx < knobs; ++knob_idx) {
-                parse_layer_knob(layer.knobs[knob_idx],
-                                 static_cast<uint8_t>(buttons + 1 + knob_idx * 3), result);
-            }
+        for (size_t slot = 0; slot < layout.encoder_count(); ++slot) {
+            const auto index = layout.encoder_index_for_wire_slot(slot);
+            parse_layer_knob(layer.knobs[index], layout.encoder_ids(index), result);
         }
     }
 };

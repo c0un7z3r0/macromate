@@ -104,6 +104,7 @@ add_executable(macromate_tests
     tests/critical_regression_test.cpp
     tests/config_serde_regression_test.cpp
     tests/transport_regression_test.cpp
+    tests/device_model_regression_test.cpp
 )
 
 target_link_libraries(macromate_tests PRIVATE

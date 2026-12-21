@@ -2,6 +2,8 @@
 
 #include <CLI/CLI.hpp>
 
+#include "device_registry.hpp"
+
 class ReadDeviceCommand {
 public:
     void setup(CLI::App& parent);
@@ -15,7 +17,7 @@ private:
     std::string pid_;
     std::string path_;
     std::string serial_;
-    int layers_ = 3;
+    int layers_ = static_cast<int>(default_read_layers);
 
     CLI::App* command_ = nullptr;
 };

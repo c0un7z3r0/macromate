@@ -9,17 +9,21 @@
 
 #include "base_device_proto.hpp"
 #include "device_config_structs.hpp"
+#include "device_layout.hpp"
+#include "device_registry.hpp"
 #include "device_config_values_parser.hpp"
 #include "device_structs.hpp"
 #include "logger.hpp"
 
 class Protocol_8840 : protected BaseDeviceProto {
     public:
-        static constexpr uint8_t max_layers = 3;
-        static constexpr size_t max_macro_length = 17;
+        static constexpr const auto& descriptor = device_descriptor(DeviceModel::P8840);
+        static constexpr const auto& capabilities = descriptor.capabilities;
+        static constexpr uint8_t max_layers = capabilities.max_layers;
+        static constexpr size_t max_macro_length = capabilities.max_macro_length;
         static_assert(11 + 2 * max_macro_length <= Transport::packet_max_size);
-        static constexpr uint16_t vendor_id = 0x1189;
-        static constexpr uint16_t product_id = 0x8840;
+        static constexpr uint16_t vendor_id = descriptor.vendor_id;
+        static constexpr uint16_t product_id = descriptor.product_id;
 
         /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
         static constexpr uint8_t device_type[] = {
@@ -84,11 +88,12 @@ class Protocol_8840 : protected BaseDeviceProto {
             }
             const int keys = response[2];
             const int encoders = response[3];
-            const int count = keys + 3 * encoders;
-            if (count <= 0 || count > 255) {
+            const DeviceType parsed{.num_keys = keys, .num_encoders = encoders};
+            const auto layout = DeviceLayout::from_device_type(parsed);
+            if (layout.assignment_count() == 0) {
                 throw std::runtime_error("Недопустимое количество назначений устройства.");
             }
-            device_type = DeviceType{.num_keys = keys, .num_encoders = encoders};
+            device_type = parsed;
             LOG_D("Разбор типа устройства: клавиши {} энкодеры {}", keys, encoders);
         }
 
@@ -179,13 +184,10 @@ class Protocol_8840 : protected BaseDeviceProto {
         static DevicePacket make_read_config_packet_from(const uint8_t (&bytes)[N],
                                                          DeviceType& device_type, uint8_t layer) {
             auto packet = get_packet(bytes);
-            packet[2] = static_cast<uint8_t>(device_type.num_keys);
-            packet[3] = static_cast<uint8_t>(device_type.num_encoders);
+            const auto shape = DeviceLayout::from_device_type(device_type).read_request_type_884x();
+            packet[2] = static_cast<uint8_t>(shape.num_keys);
+            packet[3] = static_cast<uint8_t>(shape.num_encoders);
             packet[4] = layer;
-            if (packet[2] == 12 && packet[3] == 4) {
-                packet[2] = 15;
-                packet[3] = 3;
-            }
             return packet;
         }
 
@@ -236,7 +238,7 @@ class Protocol_8840 : protected BaseDeviceProto {
             std::vector<DevicePacket> result;
             const auto count = object.keys.size();
             // Проверяем исходный размер до сужения до uint8_t.
-            validate_key_config(object, layer, max_layers, max_macro_length);
+            validate_key_config(object, layer, capabilities);
             const auto exp_len = static_cast<uint8_t>(count);
             const bool keyboard = is_keyboard_action(object.keys.front().type);
             if ((!keyboard && count != 1) ||
@@ -325,8 +327,12 @@ class Protocol_8840 : protected BaseDeviceProto {
 
 struct Protocol_8842 : Protocol_8840 {
     public:
-        static constexpr uint16_t vendor_id = 0x1189;
-        static constexpr uint16_t product_id = 0x8842;
+        static constexpr const auto& descriptor = device_descriptor(DeviceModel::P8842);
+        static constexpr const auto& capabilities = descriptor.capabilities;
+        // The shared codec may use the base's compile-time limits.
+        static_assert(capabilities == Protocol_8840::capabilities);
+        static constexpr uint16_t vendor_id = descriptor.vendor_id;
+        static constexpr uint16_t product_id = descriptor.product_id;
 
         /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
         static constexpr uint8_t device_type[] = {

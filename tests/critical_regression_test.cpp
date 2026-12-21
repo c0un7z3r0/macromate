@@ -688,3 +688,38 @@ TEST(LayerReadRegression, ThreeTimeoutsOnLaterLayerStopWithError) {
     EXPECT_EQ(exchange.sent.size(), 3);
     EXPECT_EQ(exchange.replies.size(), 1);
 }
+
+TEST(DeviceCapabilitiesRegression, ExposedThroughInterface) {
+    HidExchange exchange;
+    Fake8840 first(std::in_place, exchange);
+    Fake8890 second(std::in_place, exchange);
+    const IDevice& a = first;
+    const IDevice& b = second;
+    EXPECT_EQ(&a.capabilities(), &Protocol_8840::capabilities);
+    EXPECT_EQ(&b.capabilities(), &Protocol_8890::capabilities);
+    EXPECT_TRUE(a.capabilities().read_config);
+    EXPECT_FALSE(b.capabilities().read_config);
+    EXPECT_TRUE(exchange.sent.empty());
+}
+
+namespace {
+struct NoOperationsProtocol : Protocol_8840 {
+    static constexpr DeviceCapabilities capabilities = [] {
+        auto result = Protocol_8840::capabilities;
+        result.read_config = false;
+        result.write_config = false;
+        result.led = false;
+        return result;
+    }();
+};
+}
+
+TEST(DeviceCapabilitiesRegression, DisabledOperationsDoNotSendHid) {
+    HidExchange exchange;
+    Device<NoOperationsProtocol, FakeTransport> device(std::in_place, exchange);
+    KeyConfigLayers keys{{keyboard_macro(1)}};
+    EXPECT_THROW(device.fetch_device_config(), std::runtime_error);
+    EXPECT_THROW(device.program_keys(keys), std::runtime_error);
+    EXPECT_THROW(device.program_led(1, LedMode::Off, LedColor::White), std::runtime_error);
+    EXPECT_TRUE(exchange.sent.empty());
+}

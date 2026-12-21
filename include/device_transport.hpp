@@ -18,11 +18,7 @@
 #include <hidapi/hidapi.h>
 
 #include "logger.hpp"
-
-struct VIDPID {
-    uint16_t vendor_id;
-    uint16_t product_id;
-};
+#include "device_registry.hpp"
 
 struct DeviceInfo {
     uint16_t vendor_id{};
@@ -39,20 +35,7 @@ struct DeviceInfo {
     }
 };
 
-inline constexpr std::array<VIDPID, 3> acceptable_ids = {
-    VIDPID{0x1189, 0x8840}, VIDPID{0x1189, 0x8842}, VIDPID{0x1189, 0x8890}
-};
-
 using DeviceList = std::map<DeviceInfo, std::string>;
-
-inline bool supported_device(uint16_t vid, uint16_t pid) {
-    for (const auto& id : acceptable_ids) {
-        if (id.vendor_id == vid && id.product_id == pid) {
-            return true;
-        }
-    }
-    return false;
-}
 
 // Never choose an arbitrary device/interface when several match.
 inline DeviceInfo select_hid_device(const DeviceList& devices, uint16_t vid = 0,
@@ -217,7 +200,7 @@ public:
         try {
             HidContext<Api> lease;
             DeviceList devices;
-            for (const auto& id : acceptable_ids) {
+            for (const auto& id : device_registry) {
                 if ((!vid || vid == id.vendor_id) && (!pid || pid == id.product_id)) {
                     enumerate(id.vendor_id, id.product_id, devices);
                 }

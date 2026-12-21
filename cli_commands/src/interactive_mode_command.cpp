@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <algorithm>
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_options.hpp>
 #include <ftxui/component/screen_interactive.hpp>
@@ -9,6 +10,7 @@
 #include "interactive_mode_command.hpp"
 
 #include "device_structs.hpp"
+#include "device_registry.hpp"
 #include "logger.hpp"
 #include "devices.hpp"
 
@@ -67,6 +69,7 @@ static int interactive_interface(bool fullscreen = false) {
 
     // Keep the exact selection, including its HID path, across operations.
     std::optional<DeviceInfo> selected_device;
+    const DeviceDescriptor* selected_descriptor = nullptr;
 
     // Создаем два вектора для синхронизации имени и информации об устройстве
     std::vector<DeviceInfo> device_infos;
@@ -77,7 +80,10 @@ static int interactive_interface(bool fullscreen = false) {
 
     // Ввод номера слоя для LED и точное количество слоёв для чтения.
     std::string layer = "";
-    std::vector<std::string> read_layer_choices = {"1", "2", "3"};
+    std::vector<std::string> read_layer_choices;
+    for (size_t i = 1; i <= default_read_layers; ++i) {
+        read_layer_choices.push_back(std::to_string(i));
+    }
     int read_layer_index = static_cast<int>(default_read_layers) - 1;
     auto read_layers_selector = Toggle(
         &read_layer_choices, &read_layer_index
@@ -86,7 +92,7 @@ static int interactive_interface(bool fullscreen = false) {
     // И другие настройки подсветки
     int selected_color = 6; // По умолчанию: «Голубой»
     int selected_mode = 0; // По умолчанию: «Выключена»
-    std::vector<std::string> color_options = {
+    const std::vector<std::string> all_color_options = {
         "Белый",
         "Красный",
         "Оранжевый",
@@ -96,13 +102,16 @@ static int interactive_interface(bool fullscreen = false) {
         "Синий",
         "Фиолетовый",
     };
-    std::vector<std::string> mode_options = {
+    std::vector<std::string> color_options = all_color_options;
+    int preferred_color = selected_color;
+    const std::vector<std::string> all_mode_options = {
         "Выключена",
         "Фон",
         "Шок-1",
         "Шок-2",
         "Нажатие",
     };
+    std::vector<std::string> mode_options = all_mode_options;
 
     // --- ЭКРАН 1: ГЛАВНОЕ МЕНЮ ---
     auto btn_choose_dev = Button("Выбрать устройство", [&] {
@@ -132,6 +141,11 @@ static int interactive_interface(bool fullscreen = false) {
     });
     auto btn_read = Button("Прочитать конфиг", [&] {
         LOG_D("Пользователь нажал кнопку «Прочитать конфиг».");
+        if (selected_descriptor && !selected_descriptor->capabilities.read_config) {
+            status_message = "Чтение конфигурации не поддерживается этим устройством.";
+            LOG_W("Чтение конфигурации не поддерживается этим устройством.");
+            return;
+        }
         if (selected_device && !selected_file_path.empty()) {
             status_message = read_device_config(selected_device->vendor_id, selected_device->product_id,
                 selected_file_path, selected_device->path, selected_device->serial_number,
@@ -150,6 +164,11 @@ static int interactive_interface(bool fullscreen = false) {
     });
     auto btn_write = Button("Записать конфиг", [&] {
         LOG_D("Пользователь нажал кнопку «Записать конфиг».");
+        if (selected_descriptor && !selected_descriptor->capabilities.write_config) {
+            status_message = "Запись конфигурации не поддерживается этим устройством.";
+            LOG_W("Запись конфигурации не поддерживается этим устройством.");
+            return;
+        }
         if (selected_device && !selected_file_path.empty()) {
             status_message = write_device_config(selected_device->vendor_id, selected_device->product_id,
                 selected_file_path, selected_device->path, selected_device->serial_number) == 0
@@ -166,6 +185,10 @@ static int interactive_interface(bool fullscreen = false) {
         }
     });
     auto btn_led_settings = Button("Настройки подсветки", [&] {
+        if (selected_descriptor && !selected_descriptor->capabilities.led) {
+            status_message = "Настройка подсветки не поддерживается этим устройством.";
+            return;
+        }
         active_tab = 3;
         status_message = "Пользователь нажал кнопку «Настройки подсветки».";
         LOG_D("Пользователь нажал кнопку «Настройки подсветки».");
@@ -173,6 +196,10 @@ static int interactive_interface(bool fullscreen = false) {
     auto btn_program_led = Button("Запрограммировать подсветку", [&] {
         status_message = "Пользователь нажал кнопку «Запрограммировать подсветку».";
         LOG_D("Пользователь нажал кнопку «Запрограммировать подсветку».");
+        if (selected_descriptor && !selected_descriptor->capabilities.led) {
+            status_message = "Управление подсветкой не поддерживается этим устройством.";
+            return;
+        }
         int layer_num = 0;
         bool ok = true;
         if (!selected_device) {
@@ -183,7 +210,10 @@ static int interactive_interface(bool fullscreen = false) {
         try {
             size_t parsed = 0;
             layer_num = std::stoi(layer, &parsed);
-            if (parsed != layer.size() || layer_num < 1 || layer_num > 255) {
+            const auto max_layers = selected_descriptor
+                ? selected_descriptor->capabilities.max_layers : default_read_layers;
+            if (parsed != layer.size() || layer_num < 1 ||
+                static_cast<size_t>(layer_num) > max_layers) {
                 throw std::runtime_error("Недопустимый номер слоя.");
             }
         } catch(...) {
@@ -277,7 +307,39 @@ static int interactive_interface(bool fullscreen = false) {
             status_message = "Нет выбранного HID-интерфейса.";
             return;
         }
-        selected_device = device_infos[device_selected];
+        const auto& candidate = device_infos[device_selected];
+        const auto* descriptor = find_device_descriptor(candidate.vendor_id, candidate.product_id);
+        if (!descriptor) {
+            status_message = "Неизвестная модель устройства.";
+            return;
+        }
+        if (!selected_descriptor || selected_descriptor->capabilities.led_color) {
+            preferred_color = selected_color;
+        }
+        selected_device = candidate;
+        selected_descriptor = descriptor;
+        const auto& caps = descriptor->capabilities;
+
+        read_layer_choices.clear();
+        for (size_t i = 1; i <= caps.max_layers; ++i) {
+            read_layer_choices.push_back(std::to_string(i));
+        }
+        read_layer_index = std::clamp(read_layer_index, 0, static_cast<int>(read_layer_choices.size()) - 1);
+
+        mode_options = all_mode_options;
+        mode_options.resize(std::min(mode_options.size(),
+            static_cast<size_t>(caps.max_native_led_mode) + 1));
+        selected_mode = std::clamp(selected_mode, 0, static_cast<int>(mode_options.size()) - 1);
+
+        color_options = caps.led_color ? all_color_options
+                                       : std::vector<std::string>{"Не поддерживается"};
+        selected_color = caps.led_color ? std::clamp(preferred_color, 0,
+            static_cast<int>(color_options.size()) - 1) : 0;
+
+        status_message = "Выбрано устройство " + std::string(descriptor->name) + ".";
+        if (!caps.read_config) {
+            status_message += " Чтение конфигурации не поддерживается.";
+        }
         LOG_D("Пользователь выбрал устройство {}.", device_names[device_selected].c_str());
     };
     // Передаем вектор строк отображения
@@ -423,6 +485,7 @@ static int interactive_interface(bool fullscreen = false) {
             return false;
         }
         if (selected_color != last_color &&
+            selected_color >= 0 && static_cast<size_t>(selected_color) < color_options.size() &&
             ((event == Event::Return || event == Event::Character(' ') || event.is_mouse()))) {
             LOG_D("Цвет изменен на: {}", color_options[selected_color]);
             last_color = selected_color; // Обновляем предыдущее состояние
@@ -440,6 +503,7 @@ static int interactive_interface(bool fullscreen = false) {
             return false;
         }
         if (selected_mode != last_mode &&
+            selected_mode >= 0 && static_cast<size_t>(selected_mode) < mode_options.size() &&
             ((event == Event::Return || event == Event::Character(' ') || event.is_mouse()))) {
             LOG_D("Режим подсветки изменен на: {}", mode_options[selected_mode]);
             last_mode = selected_mode; // Обновляем предыдущее состояние

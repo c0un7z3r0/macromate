@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "base_device.hpp"
+#include "device_registry.hpp"
 #include "device_proto_884x.hpp"
 #include "device_proto_8890.hpp"
 #include "device_config_serde.hpp"
@@ -20,13 +21,14 @@ using Device_8890 = Device<Protocol_8890>;
 class DeviceFactory {
 public:
     static std::unique_ptr<IDevice> create(const DeviceInfo& device) {
-        if (device.vendor_id == 0x1189) {
-            switch (device.product_id) {
-                case Protocol_8840::product_id:
+        const auto* descriptor = find_device_descriptor(device.vendor_id, device.product_id);
+        if (descriptor) {
+            switch (descriptor->model) {
+                case DeviceModel::P8840:
                     return std::make_unique<Device_8840>(device);
-                case Protocol_8842::product_id:
+                case DeviceModel::P8842:
                     return std::make_unique<Device_8842>(device);
-                case Protocol_8890::product_id:
+                case DeviceModel::P8890:
                     return std::make_unique<Device_8890>(device);
             }
         }

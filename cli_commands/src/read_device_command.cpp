@@ -31,8 +31,8 @@ void ReadDeviceCommand::setup(CLI::App& parent) {
 
     command_->add_option("--path", path_, "Exact HIDAPI interface path");
     command_->add_option("--serial", serial_, "Device serial number (UTF-8)");
-    command_->add_option("--layers", layers_, "Exact number of layers to read (1..3, default 3)")
-        ->check(CLI::Range(1, 3));
+    command_->add_option("--layers", layers_, "Exact number of layers to read")
+        ->check(CLI::Range(1, static_cast<int>(max_supported_layers())));
 }
 
 bool ReadDeviceCommand::selected() const {

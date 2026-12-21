@@ -11,20 +11,20 @@
 
 #include "base_device_proto.hpp"
 #include "device_config_structs.hpp"
+#include "device_layout.hpp"
+#include "device_registry.hpp"
 #include "device_config_values_parser.hpp"
 #include "device_structs.hpp"
 #include "device_transport.hpp"
 #include "logger.hpp"
-
-// Без документированной команды получения числа слоёв читаем ровно
-// выбранное пользователем число. По умолчанию — все три известных слоя.
-inline constexpr size_t default_read_layers = 3;
 
 // Операции завершаются исключением при ошибке; частичный результат
 // чтения не возвращается вызывающему коду.
 class IDevice {
 public:
     virtual ~IDevice() = default;
+
+    virtual const DeviceCapabilities& capabilities() const noexcept = 0;
 
     virtual DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers) = 0;
     virtual void program_led(uint8_t layer, LedMode mode, LedColor color) = 0;
@@ -38,26 +38,37 @@ public:
         transport(Protocol::vendor_id, Protocol::product_id, serial_number) {}
 
     explicit Device(const DeviceInfo& device) :
-        transport(device) {}
+        transport(checked_device(device)) {}
 
     // Позволяет тестировать последовательности команд без HID-устройства.
     template <typename... Args>
     explicit Device(std::in_place_t, Args&&... args) :
         transport(std::forward<Args>(args)...) {}
 
+    const DeviceCapabilities& capabilities() const noexcept override {
+        return Protocol::capabilities;
+    }
+
     DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers) override {
-        if (requested_layers == 0 || requested_layers > Protocol::max_layers) {
+        if (!capabilities().read_config) {
+            throw std::runtime_error("Чтение конфигурации не поддерживается устройством.");
+        }
+        if (requested_layers == 0 || requested_layers > capabilities().max_layers) {
             throw std::runtime_error("Недопустимое количество слоёв для чтения.");
         }
         require_connected();
         DeviceConfig config{};
         LOG_I("Чтение информации об устройстве {}.", transport.info());
         fetch_device_type(config.device_type);
+        const auto layout = DeviceLayout::from_device_type(config.device_type);
+        if (!layout.assignment_count()) {
+            throw std::runtime_error("Недопустимое количество назначений устройства.");
+        }
 
         // Таймаут любого запрошенного слоя — ошибка, а не доказательство
         // отсутствия слоя. Частично прочитанный конфиг не возвращается.
         for (size_t layer = 1; layer <= requested_layers; ++layer) {
-            fetch_device_layer(static_cast<uint8_t>(layer), config);
+            fetch_device_layer(static_cast<uint8_t>(layer), config, layout);
         }
         config.num_layers = static_cast<int>(config.layers.size());
         LOG_I("Информация об устройстве {} прочитана.", transport.info());
@@ -65,6 +76,9 @@ public:
     }
 
     void program_led(uint8_t layer, LedMode mode, LedColor color) override {
+        if (!capabilities().led) {
+            throw std::runtime_error("Управление подсветкой не поддерживается устройством.");
+        }
         require_connected();
         validate_layer(layer);
         send_optional(Protocol::make_start_led_packet(layer));
@@ -73,8 +87,11 @@ public:
     }
 
     void program_keys(KeyConfigLayers& config_layers) override {
+        if (!capabilities().write_config) {
+            throw std::runtime_error("Запись конфигурации не поддерживается устройством.");
+        }
         require_connected();
-        if (config_layers.empty() || config_layers.size() > Protocol::max_layers) {
+        if (config_layers.empty() || config_layers.size() > capabilities().max_layers) {
             throw std::runtime_error("Недопустимое количество слоёв конфигурации.");
         }
 
@@ -112,6 +129,14 @@ public:
     }
 
 private:
+    static const DeviceInfo& checked_device(const DeviceInfo& info) {
+        if (info.vendor_id != Protocol::descriptor.vendor_id ||
+            info.product_id != Protocol::descriptor.product_id) {
+            throw std::runtime_error("VID/PID устройства не соответствуют протоколу.");
+        }
+        return info;
+    }
+
     void require_connected() {
         if (!transport.connected()) {
             throw std::runtime_error("Устройство не подключено: " + transport.info());
@@ -119,7 +144,7 @@ private:
     }
 
     static void validate_layer(uint8_t layer) {
-        if (layer == 0 || layer > Protocol::max_layers) {
+        if (layer == 0 || layer > Protocol::capabilities.max_layers) {
             throw std::runtime_error("Недопустимый номер слоя.");
         }
     }
@@ -160,24 +185,19 @@ private:
         const int size = receive(response);
         Protocol::parse_device_type_response(
             std::span<const uint8_t>(response, static_cast<size_t>(size)), device_type);
-        const int count = device_type.num_keys + 3 * device_type.num_encoders;
-        if (count <= 0 || count > 255) {
-            throw std::runtime_error("Недопустимое количество назначений устройства.");
-        }
     }
 
     // Количество ожидаемых назначений известно из типа устройства.
     // Данные могут поступать с паузами; до полного ответа допускаем
     // три последовательных таймаута по 50 мс без повторной отправки команды.
-    void fetch_device_layer(uint8_t layer, DeviceConfig& config) {
+    void fetch_device_layer(uint8_t layer, DeviceConfig& config, const DeviceLayout& layout) {
         auto command = Protocol::make_read_config_packet(config.device_type, layer);
         if (!command) {
             throw std::runtime_error("Чтение конфигурации не поддерживается этим протоколом.");
         }
         send_packet(*command);
 
-        const auto expected = static_cast<size_t>(
-            config.device_type.num_keys + 3 * config.device_type.num_encoders);
+        const auto expected = layout.assignment_count();
         // A report may arrive out of order. Its key ID is authoritative.
         std::vector<std::optional<std::string>> keys(expected);
         size_t received_keys = 0;
@@ -214,20 +234,16 @@ private:
         }
         // The loop exits only after receiving every unique expected ID.
         Layer result{};
-        const auto num_keys = static_cast<size_t>(config.device_type.num_keys);
-        for (size_t i = 0; i < num_keys; ++i) {
-            result.buttons.values.push_back(std::move(*keys[i]));
+        for (size_t i = 0; i < layout.button_count(); ++i) {
+            result.buttons.values.push_back(std::move(*keys[layout.button_id(i) - 1]));
         }
-        for (size_t i = num_keys; i < keys.size(); i += 3) {
+        for (size_t i = 0; i < layout.encoder_count(); ++i) {
+            const auto ids = layout.encoder_ids(i);
             result.knobs.push_back(Knob{
-                .ccw = std::move(*keys[i]),
-                .press = std::move(*keys[i + 1]),
-                .cw = std::move(*keys[i + 2])
+                .ccw = std::move(*keys[ids.ccw - 1]),
+                .press = std::move(*keys[ids.press - 1]),
+                .cw = std::move(*keys[ids.cw - 1])
             });
-        }
-        if (config.device_type.num_keys == 12 && config.device_type.num_encoders == 4) {
-            // Порядок ответа 4,1,2,3 преобразуется в логический 1,2,3,4.
-            std::rotate(result.knobs.begin(), result.knobs.begin() + 1, result.knobs.end());
         }
         config.layers.push_back(std::move(result));
     }

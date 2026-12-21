@@ -7,14 +7,18 @@
 
 #include "base_device_proto.hpp"
 #include "device_config_structs.hpp"
+#include "device_registry.hpp"
 #include "device_config_values_parser.hpp"
 #include "device_structs.hpp"
 
 class Protocol_8890 : BaseDeviceProto {
     public:
-        static constexpr uint8_t max_layers = 3;
-        static constexpr uint16_t vendor_id = 0x1189;
-        static constexpr uint16_t product_id = 0x8890;
+        static constexpr const auto& descriptor = device_descriptor(DeviceModel::P8890);
+        static constexpr const auto& capabilities = descriptor.capabilities;
+        static constexpr uint8_t max_layers = capabilities.max_layers;
+        static constexpr size_t max_macro_length = capabilities.max_macro_length;
+        static constexpr uint16_t vendor_id = descriptor.vendor_id;
+        static constexpr uint16_t product_id = descriptor.product_id;
 
         static constexpr uint8_t start_led[] = {
             // 0x03, 0xa1, layer
@@ -79,8 +83,8 @@ class Protocol_8890 : BaseDeviceProto {
 
         static DevicePacket make_set_led_packet(uint8_t layer, LedMode mode, LedColor color) {
             uint8_t mode_byte = static_cast<uint8_t>(mode);
-            if (mode_byte > 2) {
-                mode_byte = 2;
+            if (mode_byte > capabilities.max_native_led_mode) {
+                mode_byte = capabilities.max_native_led_mode;
             }
             auto packet = get_packet(set_led);
             packet[3] = mode_byte;
@@ -107,12 +111,7 @@ class Protocol_8890 : BaseDeviceProto {
             
             std::vector<DevicePacket> result;
             // Длина и порядковый номер занимают по одному байту.
-            validate_key_config(object, layer, max_layers, 255);
-            // В имеющемся описании 8890 нет поля задержки. Не подменяем
-            // сохранённую задержку нулём и не записываем неизвестные байты.
-            if (object.delay != 0) {
-                throw std::runtime_error("Запись задержки макроса для 8890 пока не поддерживается.");
-            }
+            validate_key_config(object, layer, capabilities);
             result.reserve(object.keys.size());
             const auto exp_len = static_cast<uint8_t>(object.keys.size());
             size_t exp_num = 1;
