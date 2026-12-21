@@ -4,6 +4,7 @@
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <string>
+#include <optional>
 
 #include "interactive_mode_command.hpp"
 
@@ -64,8 +65,8 @@ static int interactive_interface(bool fullscreen = false) {
     // Переменная для хранения индекса выбранного устройства
     int device_selected = 0;
 
-    // Если 0 - не даст работать с устройством
-    uint16_t vid = 0, pid = 0;
+    // Keep the exact selection, including its HID path, across operations.
+    std::optional<DeviceInfo> selected_device;
 
     // Создаем два вектора для синхронизации имени и информации об устройстве
     std::vector<DeviceInfo> device_infos;
@@ -112,6 +113,7 @@ static int interactive_interface(bool fullscreen = false) {
         }
         device_infos.clear();
         device_names.clear();
+        device_selected = 0;
         for (const auto& [key, value] : devices) {
             device_infos.push_back(key);   // Для логики
             device_names.push_back(value); // Для отображения в FTXUI
@@ -125,12 +127,13 @@ static int interactive_interface(bool fullscreen = false) {
     });
     auto btn_read = Button("Прочитать конфиг", [&] {
         LOG_D("Пользователь нажал кнопку «Прочитать конфиг».");
-        if (vid > 0 && pid > 0 && !selected_file_path.empty()) {
-            status_message = read_device_config(vid, pid, selected_file_path) == 0
+        if (selected_device && !selected_file_path.empty()) {
+            status_message = read_device_config(selected_device->vendor_id, selected_device->product_id,
+                selected_file_path, selected_device->path, selected_device->serial_number) == 0
                 ? "Конфигурация прочитана."
                 : "Ошибка чтения конфигурации. См. логи.";
         } else {
-            if (!vid || !pid) {
+            if (!selected_device) {
                 LOG_W("Устройство не выбрано!");
                 status_message = "Выберите устройство!";
             } else {
@@ -141,12 +144,13 @@ static int interactive_interface(bool fullscreen = false) {
     });
     auto btn_write = Button("Записать конфиг", [&] {
         LOG_D("Пользователь нажал кнопку «Записать конфиг».");
-        if (vid > 0 && pid > 0 && !selected_file_path.empty()) {
-            status_message = write_device_config(vid, pid, selected_file_path) == 0
+        if (selected_device && !selected_file_path.empty()) {
+            status_message = write_device_config(selected_device->vendor_id, selected_device->product_id,
+                selected_file_path, selected_device->path, selected_device->serial_number) == 0
                 ? "Конфигурация записана."
                 : "Ошибка записи конфигурации. См. логи.";
         } else {
-            if (!vid || !pid) {
+            if (!selected_device) {
                 LOG_W("Устройство не выбрано!");
                 status_message = "Выберите устройство!";
             } else {
@@ -165,7 +169,7 @@ static int interactive_interface(bool fullscreen = false) {
         LOG_D("Пользователь нажал кнопку «Запрограммировать подсветку».");
         int layer_num = 0;
         bool ok = true;
-        if (!vid || !pid) {
+        if (!selected_device) {
             LOG_W("Устройство не выбрано!");
             status_message = "Выберите устройство!";
             ok = false;
@@ -187,8 +191,9 @@ static int interactive_interface(bool fullscreen = false) {
             ok = false;
         }
         if (ok) {
-            status_message = program_led(vid, pid, static_cast<uint8_t>(layer_num),
-                                         mode.value(), color.value()) == 0
+            status_message = program_led(selected_device->vendor_id, selected_device->product_id,
+                static_cast<uint8_t>(layer_num), mode.value(), color.value(),
+                selected_device->path, selected_device->serial_number) == 0
                 ? "Подсветка запрограммирована."
                 : "Ошибка программирования подсветки. См. логи.";
         }
@@ -257,9 +262,11 @@ static int interactive_interface(bool fullscreen = false) {
     devices_option.on_enter = [&] { // Закрыть меню при нажатии Enter
         active_tab = 0;
         status_message = "Вы вернулись в главное меню. Выберите действие...";
-        DeviceInfo& device_info = device_infos[device_selected];
-        vid = device_info.vendor_id;
-        pid = device_info.product_id;
+        if (device_selected < 0 || static_cast<size_t>(device_selected) >= device_infos.size()) {
+            status_message = "Нет выбранного HID-интерфейса.";
+            return;
+        }
+        selected_device = device_infos[device_selected];
         LOG_D("Пользователь выбрал устройство {}.", device_names[device_selected].c_str());
     };
     // Передаем вектор строк отображения

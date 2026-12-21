@@ -328,3 +328,188 @@ TEST(CriticalMacros, RejectsUnknownAndUnrepresentableActions) {
     EXPECT_THROW(Protocol_8840::make_key_bind_packet(macro, 1), std::runtime_error);
     EXPECT_THROW(Protocol_8890::make_key_bind_packet(macro, 1), std::runtime_error);
 }
+
+// P1-01: 8842 uses its own request templates, including undocumented padding.
+TEST(ProtocolRegression, RevisionSpecificRequests) {
+    auto packet8840 = Protocol_8840::make_device_type_packet();
+    auto packet8842 = Protocol_8842::make_device_type_packet();
+    ASSERT_TRUE(packet8840);
+    ASSERT_TRUE(packet8842);
+    EXPECT_NE(*packet8840, *packet8842);
+    EXPECT_TRUE(std::equal(std::begin(Protocol_8842::device_type),
+                           std::end(Protocol_8842::device_type), packet8842->begin()));
+    EXPECT_TRUE(std::equal(std::begin(Protocol_8840::device_type),
+                           std::end(Protocol_8840::device_type), packet8840->begin()));
+
+    DeviceType layout{.num_keys = 12, .num_encoders = 4};
+    const auto read8840 = Protocol_8840::make_read_config_packet(layout, 2);
+    const auto read8842 = Protocol_8842::make_read_config_packet(layout, 2);
+    ASSERT_TRUE(read8840);
+    ASSERT_TRUE(read8842);
+    EXPECT_NE(*read8840, *read8842);
+    DevicePacket expected{};
+    std::copy(std::begin(Protocol_8842::read_config),
+              std::end(Protocol_8842::read_config), expected.begin());
+    expected[2] = 15;
+    expected[3] = 3;
+    expected[4] = 2;
+    EXPECT_EQ(*read8842, expected);
+    EXPECT_EQ(layout.num_keys, 12);
+    EXPECT_EQ(layout.num_encoders, 4);
+}
+
+// P1-02: MOVE must keep the movement type length and not become CLICK.
+TEST(ProtocolRegression, MouseMoveDoesNotFallThroughToClick) {
+    auto macro = keyboard_macro(1);
+    macro.keys[0] = KeyConfigSubObject{
+        .type = KeyConfigSubObjectType::MOVE, .modifier = 0x02, .num1 = -7, .num2 = 9
+    };
+    const auto packet = Protocol_8840::make_key_bind_packet(macro, 2).front();
+    EXPECT_EQ(packet[4], 0x03);
+    EXPECT_EQ(packet[10], 0x05);
+    EXPECT_EQ(packet[11], 0x02);
+    EXPECT_EQ(packet[12], 0);
+    EXPECT_EQ(packet[13], 0xf9);
+    EXPECT_EQ(packet[14], 9);
+    EXPECT_EQ(Protocol_8842::make_key_bind_packet(macro, 2).front(), packet);
+
+    macro.keys[0] = KeyConfigSubObject{.type = KeyConfigSubObjectType::CLICK, .click_codes = 1};
+    const auto click = Protocol_8840::make_key_bind_packet(macro, 1).front();
+    EXPECT_EQ(click[10], 0x01);
+    EXPECT_EQ(click[12], 1);
+}
+
+// P1-03: use a code with a nonzero high byte to catch byte-order mistakes.
+TEST(ProtocolRegression, MultimediaEncodingIsExplicitLittleEndian) {
+    auto macro = keyboard_macro(1);
+    macro.keys[0] = KeyConfigSubObject{
+        .type = KeyConfigSubObjectType::MULTIMEDIA, .multimedia = 0x0223
+    };
+    const auto p8840 = Protocol_8840::make_key_bind_packet(macro, 1).front();
+    const auto p8842 = Protocol_8842::make_key_bind_packet(macro, 1).front();
+    const auto p8890 = Protocol_8890::make_key_bind_packet(macro, 1).front();
+    EXPECT_EQ(p8840[11], 0x23);
+    EXPECT_EQ(p8840[12], 0x02);
+    EXPECT_EQ(p8842, p8840);
+    EXPECT_EQ(p8890[3], 0x23);
+    EXPECT_EQ(p8890[4], 0x02);
+}
+
+TEST(ProtocolRegression, MultimediaAndDelayDecodingUseWireByteOrder) {
+    auto report = key_reply();
+    report[4] = 0x02;
+    report[5] = 0x01;
+    report[6] = 0x02;
+    report[11] = 0x23;
+    report[12] = 0x02;
+    const auto decoded = Protocol_8840::decode_read_config_response(report);
+    EXPECT_EQ(decoded.key_id, 1);
+    EXPECT_EQ(decoded.layer, 1);
+    EXPECT_EQ(decoded.value, "{delay(258)}WebPageHome");
+}
+
+TEST(ProtocolRegression, RightWinModifierIsNotLost) {
+    auto report = key_reply();
+    report[11] = 0x80;
+    const auto decoded = Protocol_8840::decode_read_config_response(report);
+    EXPECT_EQ(decoded.value, "RWin-A");
+}
+
+// P1-06: explicit checks, no packed struct reinterpretation.
+TEST(ProtocolRegression, InvalidTypeReplyPreservesCallerValue) {
+    DeviceType type{.num_keys = 42, .num_encoders = 2};
+    for (const auto& reply : std::vector<std::vector<uint8_t>>{
+            {0x02, 0xfb, 1, 0}, {0x03, 0xfa, 1, 0}, {0x03, 0xfb, 0, 0},
+            {0x03, 0xfb, 255, 1}, {0x03, 0xfb, 1}}) {
+        EXPECT_THROW(Protocol_8840::parse_device_type_response(reply, type), std::runtime_error);
+        EXPECT_EQ(type.num_keys, 42);
+        EXPECT_EQ(type.num_encoders, 2);
+    }
+}
+
+TEST(ProtocolRegression, RejectsInvalidMappingHeaderAndType) {
+    for (const auto& [offset, value] : std::vector<std::pair<size_t, uint8_t>>{
+            {0, 0x01}, {1, 0xfb}, {2, 0}, {3, 0}, {3, 4}, {4, 0xff}}) {
+        auto reply = key_reply();
+        reply[offset] = value;
+        EXPECT_THROW(Protocol_8840::decode_read_config_response(reply), std::runtime_error);
+    }
+    auto reply = key_reply();
+    reply[12] = 0xff;
+    EXPECT_THROW(Protocol_8840::decode_read_config_response(reply), std::runtime_error);
+    reply = key_reply();
+    reply[4] = 2;
+    reply[11] = 0xff;
+    reply[12] = 0xff;
+    EXPECT_THROW(Protocol_8840::decode_read_config_response(reply), std::runtime_error);
+}
+
+TEST(ProtocolRegression, EmptyMappingIsNotTheSameAsMissingReport) {
+    auto reply = key_reply();
+    reply[12] = 0;
+    EXPECT_TRUE(Protocol_8840::decode_read_config_response(reply).value.empty());
+    reply[4] = 0;
+    reply[10] = 0;
+    EXPECT_TRUE(Protocol_8840::decode_read_config_response(reply).value.empty());
+    reply[12] = 4;  // Type 0 with active action data is invalid.
+    EXPECT_THROW(Protocol_8840::decode_read_config_response(reply), std::runtime_error);
+}
+
+TEST(ProtocolRegression, LayerAssignmentsAreOrderedByKeyId) {
+    HidExchange exchange;
+    exchange.replies.push_back({0x03, 0xfb, 2, 0});
+    auto second = key_reply(1, 2);
+    second[12] = 0x05; // B
+    exchange.replies.push_back(second);
+    exchange.replies.push_back(key_reply(1, 1)); // A
+    exchange.replies.emplace_back();
+    Fake8840 device(std::in_place, exchange);
+    const auto config = device.fetch_device_config();
+    ASSERT_EQ(config.layers.size(), 1);
+    EXPECT_EQ(config.layers[0].buttons.values, (std::vector<std::string>{"A", "B"}));
+}
+
+TEST(ProtocolRegression, LayerRejectsDuplicateWrongLayerAndOutOfRangeIds) {
+    for (const auto& bad : {key_reply(1, 1), key_reply(2, 2), key_reply(1, 3)}) {
+        HidExchange exchange;
+        exchange.replies.push_back({0x03, 0xfb, 2, 0});
+        exchange.replies.push_back(key_reply(1, 1));
+        exchange.replies.push_back(bad);
+        exchange.replies.emplace_back();
+        Fake8840 device(std::in_place, exchange);
+        EXPECT_THROW(device.fetch_device_config(), std::runtime_error);
+        EXPECT_EQ(exchange.sent.size(), 2);
+    }
+}
+
+TEST(ProtocolRegression, FourEncoderOrderIsPreservedAfterReordering) {
+    HidExchange exchange;
+    exchange.replies.push_back({0x03, 0xfb, 12, 4});
+    for (int id = 24; id >= 1; --id) {
+        auto reply = key_reply(1, static_cast<uint8_t>(id));
+        reply[12] = static_cast<uint8_t>(3 + id); // A..X
+        exchange.replies.push_back(reply);
+    }
+    exchange.replies.emplace_back();
+    Fake8840 device(std::in_place, exchange);
+    const auto config = device.fetch_device_config();
+    ASSERT_EQ(config.layers.size(), 1);
+    const auto& layer = config.layers.front();
+    ASSERT_EQ(layer.buttons.values.size(), 12);
+    ASSERT_EQ(layer.knobs.size(), 4);
+    EXPECT_EQ(layer.buttons.values.front(), "A");
+    EXPECT_EQ(layer.buttons.values.back(), "L");
+    EXPECT_EQ(layer.knobs[0].ccw, "P");
+    EXPECT_EQ(layer.knobs[1].ccw, "S");
+    EXPECT_EQ(layer.knobs[2].ccw, "V");
+    EXPECT_EQ(layer.knobs[3].ccw, "M");
+}
+
+TEST(ProtocolRegression, DecodedClickRemainsAMouseAction) {
+    auto report = key_reply();
+    report[4] = 3;
+    report[12] = 1;
+    EXPECT_EQ(Protocol_8840::decode_read_config_response(report).value, "click(Left)");
+    report[11] = 1;
+    EXPECT_EQ(Protocol_8840::decode_read_config_response(report).value, "Ctrl-click(Left)");
+}

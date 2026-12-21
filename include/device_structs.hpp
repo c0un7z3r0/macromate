@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 #include <bit>
 
 #include <magic_enum/magic_enum.hpp>
@@ -56,17 +58,11 @@ enum class KeyType : uint8_t {
     Mouse = 0x03,
 };
 
-struct __attribute__((packed)) KeyMappingResponseData {
-    uint8_t header_03;  // 00
-    uint8_t header_fa;  // 01
-    uint8_t key_num;    // 02
-    uint8_t layer_num;  // 03
-    uint8_t key_type;   // 04
-    uint16_t delay_be;  // 05-06
-    uint8_t unknown_07; // 07
-    uint8_t unknown_08; // 08
-    uint8_t unknown_09; // 09
-    uint8_t tail[0];
+// A decoded report, independent of the wire layout and host alignment.
+struct DecodedKeyMapping {
+    uint8_t key_id{};
+    uint8_t layer{};
+    std::string value;
 };
 
 enum class KeyModMask : uint8_t {
@@ -257,7 +253,7 @@ namespace magic_enum::customize {
 
 static void append_key_mod_to(std::string& str, uint8_t key_mod) {
     uint8_t appends = 0;
-    for (uint8_t i = 0; i < 7; i++) {
+    for (uint8_t i = 0; i < 8; i++) {
         uint8_t mask = 1 << i;
         if ((key_mod & mask) == mask) {
             if (appends > 0) {
@@ -270,11 +266,19 @@ static void append_key_mod_to(std::string& str, uint8_t key_mod) {
 }
 
 static void append_key_code_to(std::string& str, uint8_t key_code) {
-    str.append(magic_enum::enum_name(static_cast<WellKnownCode>(key_code)));
+    const auto name = magic_enum::enum_name(static_cast<WellKnownCode>(key_code));
+    if (name.empty()) {
+        throw std::runtime_error("Неизвестный HID-код клавиши: " + std::to_string(key_code));
+    }
+    str.append(name);
 }
 
 static void append_multimedia_key_code_to(std::string& str, uint16_t key_code) {
-    str.append(magic_enum::enum_name(static_cast<MultimediaCode>(key_code)));
+    const auto name = magic_enum::enum_name(static_cast<MultimediaCode>(key_code));
+    if (name.empty()) {
+        throw std::runtime_error("Неизвестный мультимедийный HID-код: " + std::to_string(key_code));
+    }
+    str.append(name);
 }
 
 static void append_mouse_click_code_to(std::string& str, uint8_t key_code) {
@@ -315,7 +319,7 @@ static void append_mouse_wheel_to(std::string& str, int8_t wheel) {
     str.append(")");
 }
 
-struct __attribute__((packed)) KeyModAndCodeData {
+struct KeyModAndCodeData {
     uint8_t key_mod;    // 11
     uint8_t key_code;   // 12
 
@@ -336,24 +340,7 @@ struct __attribute__((packed)) KeyModAndCodeData {
     }
 };
 
-struct __attribute__((packed)) WellKnownKeyData {
-    uint8_t header_01;  // 10
-    KeyModAndCodeData keys[17];
-};
-
-struct __attribute__((packed)) MultimediaKeyData {
-    uint8_t header_01;  // 10
-    uint16_t key_code;  // 11-12
-
-    void append_to(std::string& str) const {
-        if (key_code > 0) {
-            append_multimedia_key_code_to(str, key_code);
-        }
-    }
-};
-
-struct __attribute__((packed)) MouseData {
-    uint8_t header_04;  // 10
+struct MouseData {
     uint8_t key_mod;    // 11
     uint8_t key_code;   // 12
     int8_t move_x;      // 13
@@ -362,13 +349,17 @@ struct __attribute__((packed)) MouseData {
 
     void append_to(std::string& str) const {
         if (!key_mod && key_code && !move_x && !move_y && !wheel) {
-            // Click
+            // A standalone mouse click must not be interpreted as the
+            // keyboard arrow key of the same name when read back.
+            str.append("click(");
             append_mouse_click_code_to(str, key_code);
+            str.append(")");
         } else if (key_mod && key_code && !move_x && !move_y && !wheel) {
             // Mod+Click
             append_key_mod_to(str, key_mod);
-            str.append("-");
+            str.append("-click(");
             append_mouse_click_code_to(str, key_code);
+            str.append(")");
         } else if (!key_mod && !key_code && (move_x || move_y) && !wheel) {
             // Move
             append_mouse_move_to(str, move_x, move_y);
@@ -395,28 +386,4 @@ struct __attribute__((packed)) MouseData {
             append_mouse_wheel_to(str, wheel);
         }
     }
-};
-
-class KeyMappingWrapper {
-    public:
-        KeyMappingWrapper(const KeyMappingResponseData* data) {
-            this->data = data;
-        }
-
-        int delay() {
-            return static_cast<int>(std::byteswap(data->delay_be));
-        }
-
-        const WellKnownKeyData* well_known_key_data() {
-            return reinterpret_cast<const WellKnownKeyData*>(&data->tail);
-        }
-        const MultimediaKeyData* multimedia_key_data() {
-            return reinterpret_cast<const MultimediaKeyData*>(&data->tail);
-        }
-        const MouseData* mouse_data() {
-            return reinterpret_cast<const MouseData*>(&data->tail);
-        }
-
-    private:
-        const KeyMappingResponseData* data = nullptr;
 };

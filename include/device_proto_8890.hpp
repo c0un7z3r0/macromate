@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <stddef.h>
 #include <string>
+#include <span>
 
 #include "base_device_proto.hpp"
 #include "device_config_structs.hpp"
@@ -53,9 +54,8 @@ class Protocol_8890 : BaseDeviceProto {
             return std::nullopt;
         }
 
-        static void parse_device_type_response(uint8_t* response, DeviceType& device_type) {
-            device_type.num_keys = 0;
-            device_type.num_encoders = 0;
+        static void parse_device_type_response(std::span<const uint8_t>, DeviceType&) {
+            throw std::runtime_error("Чтение через протокол 8890 не поддерживается.");
         }
 
         static OptionalDevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
@@ -63,7 +63,13 @@ class Protocol_8890 : BaseDeviceProto {
             return std::nullopt;
         }
 
-        static void parse_read_config_response(uint8_t* response, size_t size, std::string& key_value) { }
+        static DecodedKeyMapping decode_read_config_response(std::span<const uint8_t>) {
+            throw std::runtime_error("Чтение через протокол 8890 не поддерживается.");
+        }
+
+        static void parse_read_config_response(const uint8_t*, size_t, std::string&) {
+            throw std::runtime_error("Чтение через протокол 8890 не поддерживается.");
+        }
 
         static OptionalDevicePacket make_start_led_packet(uint8_t layer) {
             auto packet = get_packet(start_led);
@@ -137,8 +143,8 @@ class Protocol_8890 : BaseDeviceProto {
                     packet[6] = key.keyboard;
                 } else if (exp_type == static_cast<uint8_t>(KeyType::MultimediaKey)) {
                     // media:       0x03, key_id, (layer[1..3] << 4) | type of expansion(2), low,                 high
-                    uint16_t* media_code = reinterpret_cast<uint16_t*>(&packet[3]);
-                    *media_code = key.multimedia;
+                    packet[3] = static_cast<uint8_t>(key.multimedia & 0xff);
+                    packet[4] = static_cast<uint8_t>(key.multimedia >> 8);
                 } else {
                     // mouse move:  0x03, key_id, (layer[1..3] << 4) | type of expansion(3), 0x00,                x,                     y,         0x00,        modifiers
                     // mouse drag:  0x03, key_id, (layer[1..3] << 4) | type of expansion(3), buttons,             x,                     y,         0x00,        modifiers

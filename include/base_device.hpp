@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
+#include <span>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -27,8 +29,11 @@ public:
 template <typename Protocol, typename TransportType = Transport>
 class Device : public IDevice {
 public:
-    Device(char* serial_number = nullptr) :
+    Device(const char* serial_number = nullptr) :
         transport(Protocol::vendor_id, Protocol::product_id, serial_number) {}
+
+    explicit Device(const DeviceInfo& device) :
+        transport(device) {}
 
     // Позволяет тестировать последовательности команд без HID-устройства.
     template <typename... Args>
@@ -148,10 +153,9 @@ private:
         send_packet(*command);
 
         uint8_t response[Transport::response_max_size]{};
-        if (receive(response) < 4) {
-            throw std::runtime_error("Не получен полный ответ о типе устройства.");
-        }
-        Protocol::parse_device_type_response(response, device_type);
+        const int size = receive(response);
+        Protocol::parse_device_type_response(
+            std::span<const uint8_t>(response, static_cast<size_t>(size)), device_type);
         const int count = device_type.num_keys + 3 * device_type.num_encoders;
         if (count <= 0 || count > 255) {
             throw std::runtime_error("Недопустимое количество назначений устройства.");
@@ -169,34 +173,40 @@ private:
 
         const auto expected = static_cast<size_t>(
             config.device_type.num_keys + 3 * config.device_type.num_encoders);
-        std::vector<std::string> keys;
-        keys.reserve(expected);
+        // A report may arrive out of order. Its key ID is authoritative.
+        std::vector<std::optional<std::string>> keys(expected);
+        size_t received_keys = 0;
         uint8_t response[Transport::response_max_size]{};
         while (const int size = receive(response)) {
-            if (keys.size() >= expected) {
-                throw std::runtime_error("Получено слишком много назначений слоя.");
+            auto mapping = Protocol::decode_read_config_response(
+                std::span<const uint8_t>(response, static_cast<size_t>(size)));
+            if (mapping.layer != layer || mapping.key_id == 0 || mapping.key_id > expected) {
+                throw std::runtime_error("Ответ относится к другому слою или клавише.");
             }
-            std::string value;
-            Protocol::parse_read_config_response(response, size, value);
-            keys.push_back(std::move(value));
+            auto& slot = keys[mapping.key_id - 1];
+            if (slot.has_value()) {
+                throw std::runtime_error("Повторное назначение клавиши в HID-ответе.");
+            }
+            slot = std::move(mapping.value);
+            ++received_keys;
         }
-        if (keys.empty()) {
+        if (received_keys == 0) {
             return false;
         }
-        if (keys.size() != expected) {
+        if (received_keys != expected) {
             throw std::runtime_error("Получена неполная конфигурация слоя.");
         }
 
         Layer result{};
         const auto num_keys = static_cast<size_t>(config.device_type.num_keys);
         for (size_t i = 0; i < num_keys; ++i) {
-            result.buttons.values.push_back(std::move(keys[i]));
+            result.buttons.values.push_back(std::move(*keys[i]));
         }
         for (size_t i = num_keys; i < keys.size(); i += 3) {
             result.knobs.push_back(Knob{
-                .ccw = std::move(keys[i]),
-                .press = std::move(keys[i + 1]),
-                .cw = std::move(keys[i + 2])
+                .ccw = std::move(*keys[i]),
+                .press = std::move(*keys[i + 1]),
+                .cw = std::move(*keys[i + 2])
             });
         }
         if (config.device_type.num_keys == 12 && config.device_type.num_encoders == 4) {

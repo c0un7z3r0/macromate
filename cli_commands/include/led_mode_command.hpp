@@ -16,6 +16,8 @@ private:
 
     std::string vid_;
     std::string pid_;
+    std::string path_;
+    std::string serial_;
 
     CLI::App* command_ = nullptr;
 };

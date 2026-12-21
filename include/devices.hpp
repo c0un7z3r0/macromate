@@ -19,37 +19,31 @@ using Device_8890 = Device<Protocol_8890>;
 
 class DeviceFactory {
 public:
-    static std::unique_ptr<IDevice> create(uint16_t vid, uint16_t pid, char* serial_number = nullptr) {
-        if (vid == 0x1189) {
-            switch (pid) {
+    static std::unique_ptr<IDevice> create(const DeviceInfo& device) {
+        if (device.vendor_id == 0x1189) {
+            switch (device.product_id) {
                 case Protocol_8840::product_id:
-                    return std::make_unique<Device_8840>(serial_number);
-
+                    return std::make_unique<Device_8840>(device);
                 case Protocol_8842::product_id:
-                    return std::make_unique<Device_8842>(serial_number);
-
+                    return std::make_unique<Device_8842>(device);
                 case Protocol_8890::product_id:
-                    return std::make_unique<Device_8890>(serial_number);
+                    return std::make_unique<Device_8890>(device);
             }
         }
-        throw std::runtime_error("Неподдержииваемое либо отсутствующее устройство");
+        throw std::runtime_error("Неподдерживаемое устройство.");
     }
 
-    static std::unique_ptr<IDevice> enumerate_and_create(uint16_t vid, uint16_t pid) {
-        if (!vid || !pid) {
-            LOG_I("При подключении не были заданы VID&PID.");
-            auto devices = Transport::enumerate_acceptable_devices(vid, pid);
-            if (devices.has_value() && devices->size() > 0) {
-                auto device = devices.value().begin()->first;
-                if (devices->size() > 1) {
-                    LOG_W("Подходящих устройств больше одного.");
-                }
-                LOG_I("Будет выполнено подключение к {} SN:{}.",
-                    Transport::info(device.vendor_id, device.product_id), device.serial_number);
-                return create(device.vendor_id, device.product_id, device.serial_number.data());
-            }
-        }
-        return create(vid, pid);
+    static std::unique_ptr<IDevice> enumerate_and_create(uint16_t vid, uint16_t pid,
+            std::string_view path = {}, std::string_view serial = {}) {
+        // Re-enumeration validates the explicit path against the requested IDs.
+        // On disappearance or ambiguity there is no fallback to another path.
+        auto device = Transport::resolve_device(vid, pid, path, serial);
+        return create(device);
+    }
+
+    static std::unique_ptr<IDevice> create(uint16_t vid, uint16_t pid,
+                                          const char* serial_number = nullptr) {
+        return enumerate_and_create(vid, pid, {}, serial_number ? serial_number : "");
     }
 
     static std::map<DeviceInfo, std::string> enumerate_devices() {
@@ -61,9 +55,10 @@ public:
     }
 };
 
-static int read_device_config(uint16_t vid, uint16_t pid, std::string& file_name) {
+static int read_device_config(uint16_t vid, uint16_t pid, std::string& file_name, std::string_view path = {},
+                              std::string_view serial = {}) {
     try {
-        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid);
+        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
 
         DeviceConfig dc = devicePtr->fetch_device_config();
 
@@ -77,7 +72,8 @@ static int read_device_config(uint16_t vid, uint16_t pid, std::string& file_name
     return 0;
 }
 
-static int write_device_config(uint16_t vid, uint16_t pid, std::string& file_name) {
+static int write_device_config(uint16_t vid, uint16_t pid, std::string& file_name, std::string_view path = {},
+                              std::string_view serial = {}) {
     try {
         DeviceConfig dc{};
 
@@ -85,7 +81,7 @@ static int write_device_config(uint16_t vid, uint16_t pid, std::string& file_nam
         kcsd.deserialize_device_config(dc);
 
         auto parsing_result = DeviceConfigValuesParser::instance().parse_config(dc);
-        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid);
+        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
         devicePtr->program_keys(parsing_result);
     } catch (const std::exception& re) {
         LOG_E("Ошибка операции MacroMate: {}", re.what());
@@ -95,9 +91,10 @@ static int write_device_config(uint16_t vid, uint16_t pid, std::string& file_nam
     return 0;
 }
 
-static int program_led(uint16_t vid, uint16_t pid, uint8_t layer, LedMode mode, LedColor color) {
+static int program_led(uint16_t vid, uint16_t pid, uint8_t layer, LedMode mode, LedColor color,
+                       std::string_view path = {}, std::string_view serial = {}) {
     try {
-        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid);
+        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
 
         devicePtr->program_led(layer, mode, color);
     } catch (const std::exception& re) {

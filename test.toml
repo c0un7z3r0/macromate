@@ -1,0 +1,73 @@
+num_layers = 3
+[device_type]
+num_keys = 12
+num_encoders = 4
+
+[[layers]]
+buttons = "[\"Cmd-T\",\"Cmd-B\",\"Cmd-E\",\"Alt-Cmd-F\",\"Cmd-LeftBracket\",\"Cmd-Up\",\"Cmd-RightBracket\",\"Cmd-F\",\"Cmd-Left\",\"Cmd-Down\",\"Cmd-Right\",\"Cmd-Q\"]"
+[[layers.knobs]]
+ccw = "Ctrl-Alt-Cmd-PageDown"
+press = "Mute"
+cw = "Ctrl-Alt-Cmd-PageUp"
+
+[[layers.knobs]]
+ccw = "Ctrl-Alt-Cmd-Left"
+press = "F20"
+cw = "Ctrl-Alt-Cmd-Right"
+
+[[layers.knobs]]
+ccw = "Ctrl-Alt-Cmd-Down"
+press = "F20"
+cw = "Ctrl-Alt-Cmd-Up"
+
+[[layers.knobs]]
+ccw = "VolumeDown"
+press = "Mute"
+cw = "VolumeUp"
+
+
+[[layers]]
+buttons = "[\"Cmd-T\",\"Cmd-B\",\"Cmd-E\",\"Alt-Cmd-F\",\"Cmd-LeftBracket\",\"Cmd-Up\",\"Cmd-RightBracket\",\"Cmd-F\",\"Cmd-Left\",\"Cmd-Down\",\"Cmd-Right\",\"Cmd-Q\"]"
+[[layers.knobs]]
+ccw = "Ctrl-Alt-Cmd-PageDown"
+press = "Mute"
+cw = "Ctrl-Alt-Cmd-PageUp"
+
+[[layers.knobs]]
+ccw = "Ctrl-Alt-Cmd-Left"
+press = "F20"
+cw = "Ctrl-Alt-Cmd-Right"
+
+[[layers.knobs]]
+ccw = "Ctrl-Alt-Cmd-Down"
+press = "F20"
+cw = "Ctrl-Alt-Cmd-Up"
+
+[[layers.knobs]]
+ccw = "VolumeDown"
+press = "Mute"
+cw = "VolumeUp"
+
+
+[[layers]]
+buttons = "[\"Cmd-T\",\"Cmd-B\",\"Cmd-E\",\"Alt-Cmd-F\",\"Cmd-LeftBracket\",\"Cmd-Up\",\"Cmd-RightBracket\",\"Cmd-F\",\"Cmd-Left\",\"Cmd-Down\",\"Cmd-Right\",\"Cmd-Q\"]"
+[[layers.knobs]]
+ccw = "Ctrl-Alt-Cmd-PageDown"
+press = "Mute"
+cw = "Ctrl-Alt-Cmd-PageUp"
+
+[[layers.knobs]]
+ccw = "Ctrl-Alt-Cmd-Left"
+press = "F20"
+cw = "Ctrl-Alt-Cmd-Right"
+
+[[layers.knobs]]
+ccw = "Ctrl-Alt-Cmd-Down"
+press = "F20"
+cw = "Ctrl-Alt-Cmd-Up"
+
+[[layers.knobs]]
+ccw = "VolumeDown"
+press = "Mute"
+cw = "VolumeUp"
+

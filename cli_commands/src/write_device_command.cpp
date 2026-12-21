@@ -29,6 +29,9 @@ void WriteDeviceCommand::setup(CLI::App& parent)
         pid_,
         "Product ID"
     );
+
+    command_->add_option("--path", path_, "Exact HIDAPI interface path");
+    command_->add_option("--serial", serial_, "Device serial number (UTF-8)");
 }
 
 bool WriteDeviceCommand::selected() const
@@ -42,5 +45,5 @@ int WriteDeviceCommand::execute() {
 
     LOG_D("Запись конфига устройства из файла: {}.", file_);
 
-    return write_device_config(vid, pid, file_);
+    return write_device_config(vid, pid, file_, path_, serial_);
 }

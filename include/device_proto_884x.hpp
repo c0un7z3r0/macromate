@@ -5,6 +5,7 @@
 #include <string>
 #include <cstring>
 #include <algorithm>
+#include <span>
 
 #include "base_device_proto.hpp"
 #include "device_config_structs.hpp"
@@ -12,7 +13,7 @@
 #include "device_structs.hpp"
 #include "logger.hpp"
 
-class Protocol_8840 : BaseDeviceProto {
+class Protocol_8840 : protected BaseDeviceProto {
     public:
         static constexpr uint8_t max_layers = 3;
         static constexpr uint16_t vendor_id = 0x1189;
@@ -66,16 +67,111 @@ class Protocol_8840 : BaseDeviceProto {
             return get_packet(device_type);
         }
 
-        static void parse_device_type_response(const uint8_t* response, DeviceType& device_type) {
-            device_type.num_keys = response[2];
-            device_type.num_encoders = response[3];
-            LOG_D("Разбор типа устройства: клавиши {} энкодеры {}", device_type.num_keys, device_type.num_encoders);
+        static void parse_device_type_response(std::span<const uint8_t> response,
+                                               DeviceType& device_type) {
+            if (response.size() < 4 || response[0] != 0x03 || response[1] != 0xfb) {
+                throw std::runtime_error("Некорректный HID-ответ о типе устройства.");
+            }
+            const int keys = response[2];
+            const int encoders = response[3];
+            const int count = keys + 3 * encoders;
+            if (count <= 0 || count > 255) {
+                throw std::runtime_error("Недопустимое количество назначений устройства.");
+            }
+            device_type = DeviceType{.num_keys = keys, .num_encoders = encoders};
+            LOG_D("Разбор типа устройства: клавиши {} энкодеры {}", keys, encoders);
         }
 
         static OptionalDevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
-            auto packet = get_packet(read_config);
-            packet[2] = device_type.num_keys;
-            packet[3] = device_type.num_encoders;
+            return make_read_config_packet_from(read_config, device_type, layer);
+        }
+
+        static DecodedKeyMapping decode_read_config_response(std::span<const uint8_t> response) {
+            if (response.size() < 65 || response[0] != 0x03 || response[1] != 0xfa ||
+                response[2] == 0 || response[3] == 0 || response[3] > max_layers) {
+                throw std::runtime_error("Некорректный HID-ответ чтения конфигурации.");
+            }
+
+            DecodedKeyMapping mapping{.key_id = response[2], .layer = response[3]};
+            const auto delay = static_cast<uint16_t>((uint16_t(response[5]) << 8) | response[6]);
+            auto& value = mapping.value;
+
+            // Only fields with known meaning are interpreted; reserved bytes
+            // and padding are not validated for normal (non-empty) reports.
+            switch (static_cast<KeyType>(response[4])) {
+            case KeyType::WellKnownKey:
+                // Keep the 17 response slots from the original decoder;
+                // the 18th slot is not confirmed by an actual response dump.
+                for (size_t idx = 11; idx < 11 + 17 * 2; idx += 2) {
+                    KeyModAndCodeData key{response[idx], response[idx + 1]};
+                    if (!key.empty()) {
+                        if (!value.empty()) value += ',';
+                        key.appendTo(value);
+                    }
+                }
+                break;
+            case KeyType::MultimediaKey: {
+                const auto code = static_cast<uint16_t>(uint16_t(response[11]) |
+                                                        (uint16_t(response[12]) << 8));
+                if (code != 0) {
+                    append_multimedia_key_code_to(value, code);
+                }
+                break;
+            }
+            case KeyType::Mouse: {
+                MouseData mouse{
+                    .key_mod = response[11],
+                    .key_code = response[12],
+                    .move_x = std::bit_cast<int8_t>(response[13]),
+                    .move_y = std::bit_cast<int8_t>(response[14]),
+                    .wheel = std::bit_cast<int8_t>(response[15])
+                };
+                if ((mouse.key_code & ~0x07) ||
+                    (mouse.wheel && (mouse.key_code || mouse.move_x || mouse.move_y)) ||
+                    (mouse.key_mod && !(mouse.key_code || mouse.move_x || mouse.move_y || mouse.wheel))) {
+                    throw std::runtime_error("Некорректное назначение мыши.");
+                }
+                mouse.append_to(value);
+                break;
+            }
+            default:
+                // Preserve an explicitly empty type-0 assignment only when
+                // the known keyboard/action region is empty. Unknown types
+                // must never silently become empty strings.
+                if (response[4] != 0 || delay != 0 ||
+                    !std::all_of(response.begin() + 10, response.begin() + 45,
+                                 [](uint8_t byte) { return byte == 0; })) {
+                    throw std::runtime_error("Неизвестный тип назначения HID.");
+                }
+                break;
+            }
+            if (delay != 0) {
+                if (value.empty()) {
+                    throw std::runtime_error("Задержка без назначения клавиши.");
+                }
+                value = "{delay(" + std::to_string(delay) + ")}" + value;
+            }
+            LOG_D("Пакет конфигурации: слой {}; клавиша {}; тип {}; задержка {}",
+                  mapping.layer, mapping.key_id, response[4], delay);
+            return mapping;
+        }
+
+        // Compatibility with the existing raw-packet tests/callers.
+        static void parse_read_config_response(const uint8_t* response, size_t size,
+                                               std::string& key_value) {
+            if (!response) {
+                throw std::runtime_error("Пустой указатель на HID-ответ.");
+            }
+            key_value = decode_read_config_response({response, size}).value;
+        }
+
+        protected:
+        template <size_t N>
+        static DevicePacket make_read_config_packet_from(const uint8_t (&bytes)[N],
+                                                         DeviceType& device_type, uint8_t layer) {
+            auto packet = get_packet(bytes);
+            packet[2] = static_cast<uint8_t>(device_type.num_keys);
+            packet[3] = static_cast<uint8_t>(device_type.num_encoders);
             packet[4] = layer;
             if (packet[2] == 12 && packet[3] == 4) {
                 packet[2] = 15;
@@ -84,52 +180,7 @@ class Protocol_8840 : BaseDeviceProto {
             return packet;
         }
 
-        static void parse_read_config_response(const uint8_t* response, size_t size, std::string& key_value) {
-            if (size < 65) {
-                throw std::runtime_error("Слишком короткий ответ чтения конфигурации.");
-            }
-            const KeyMappingResponseData* data = reinterpret_cast<const KeyMappingResponseData*>(response);
-
-            KeyMappingWrapper wrapper { data };
-            int delay = wrapper.delay();
-
-            LOG_D("Пакет ответа на чтение конфигурации. Слой: {}; номер клавиши: {}; тип клавиши: {}; задержка: {}",
-                static_cast<int>(data->layer_num), static_cast<int>(data->key_num),
-                magic_enum::enum_name(static_cast<KeyType>(data->key_type)),
-                wrapper.delay());
-
-            if (delay > 0) {
-                key_value.append("{delay(");
-                key_value.append(std::to_string(delay));
-                key_value.append(")}");
-            }
-
-            switch (static_cast<KeyType>(data->key_type)) {
-            case KeyType::WellKnownKey:
-                for (auto kmc : wrapper.well_known_key_data()->keys) {
-                    if (!kmc.empty()) {
-                        kmc.appendTo(key_value);
-                        key_value.append(",");
-                    }
-                }
-                break;
-
-            case KeyType::MultimediaKey:
-                wrapper.multimedia_key_data()->append_to(key_value);
-                key_value.append(",");
-                break;
-
-            case KeyType::Mouse:
-                wrapper.mouse_data()->append_to(key_value);
-                key_value.append(",");
-                break;
-            }
-
-            if (!key_value.empty() && key_value.back() == ',') {
-                key_value.pop_back();
-            }
-        }
-
+        public:
         static OptionalDevicePacket make_start_led_packet(uint8_t layer) {
             // Для 0x884x этот пакет не нужен
             return std::nullopt;
@@ -214,6 +265,7 @@ class Protocol_8840 : BaseDeviceProto {
                 packet[11] = base_key.modifier;
                 packet[13] = static_cast<int8_t>(base_key.num1);
                 packet[14] = static_cast<int8_t>(base_key.num2);
+                break;
             case KeyConfigSubObjectType::CLICK:
                 packet[4] = static_cast<uint8_t>(KeyType::Mouse);
                 packet[10] = 0x01;
@@ -228,8 +280,8 @@ class Protocol_8840 : BaseDeviceProto {
                 break;
             case KeyConfigSubObjectType::MULTIMEDIA:
                 packet[4] = static_cast<uint8_t>(KeyType::MultimediaKey);
-                uint16_t* media_code = reinterpret_cast<uint16_t*>(&packet[11]);
-                *media_code = base_key.multimedia;
+                packet[11] = static_cast<uint8_t>(base_key.multimedia & 0xff);
+                packet[12] = static_cast<uint8_t>(base_key.multimedia >> 8);
                 break;
             }
 
@@ -277,4 +329,12 @@ struct Protocol_8842 : Protocol_8840 {
             0x00, 0x90, 0xcc, 0x80, 0x00, 0x20, 0xcd, 0x80, 0x00, 0xc0, 0x84, 0x26, 0x02, 0xa0,
             0x62, 0x2f, 0x02, 0xc0, 0xcc, 0x80, 0x00, 0xc7, 0xb6, 0xc2,
         };
+
+        static OptionalDevicePacket make_device_type_packet() {
+            return get_packet(device_type);
+        }
+
+        static OptionalDevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
+            return make_read_config_packet_from(read_config, device_type, layer);
+        }
 };

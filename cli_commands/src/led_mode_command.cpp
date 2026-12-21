@@ -29,6 +29,9 @@ void LedModeCommand::setup(CLI::App& parent)
         pid_,
         "Product ID"
     );
+
+    command_->add_option("--path", path_, "Exact HIDAPI interface path");
+    command_->add_option("--serial", serial_, "Device serial number (UTF-8)");
 }
 
 bool LedModeCommand::selected() const
@@ -64,5 +67,5 @@ int LedModeCommand::execute()
         LOG_D("Цвет не указан либо невалиден: '{}'. Будет выбран 'cyan'", print_me);
     });
 
-    return program_led(vid, pid, layer, mode, color);
+    return program_led(vid, pid, layer, mode, color, path_, serial_);
 }

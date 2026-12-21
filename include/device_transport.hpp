@@ -1,14 +1,19 @@
 #pragma once
 
-#include <cstdint>
-#include <map>
-#include <string>
-#include <tuple>
-#include <expected>
 #include <array>
-#include <vector>
-#include <sstream>
+#include <cstdint>
+#include <expected>
 #include <format>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
 
 #include <hidapi/hidapi.h>
 
@@ -20,263 +25,302 @@ struct VIDPID {
 };
 
 struct DeviceInfo {
-    uint16_t vendor_id;
-    uint16_t product_id;
+    uint16_t vendor_id{};
+    uint16_t product_id{};
     std::string serial_number;
+    std::string path;                // HIDAPI path, not a filesystem canonical path
+    int interface_number{-1};
+    uint16_t usage_page{};
+    uint16_t usage{};
 
     bool operator<(const DeviceInfo& other) const {
-        // Сравниваем сначала по VID, а затем по PID и серйнику
-        return std::tie(vendor_id, product_id, serial_number) <
-               std::tie(other.vendor_id, other.product_id, other.serial_number);
+        return std::tie(vendor_id, product_id, path) <
+               std::tie(other.vendor_id, other.product_id, other.path);
     }
 };
 
-constexpr std::array<VIDPID, 3> acceptale_ids = {
-    VIDPID { .vendor_id = 0x1189, .product_id = 0x8840 },
-    VIDPID { .vendor_id = 0x1189, .product_id = 0x8842 },
-    VIDPID { .vendor_id = 0x1189, .product_id = 0x8890 }
+inline constexpr std::array<VIDPID, 3> acceptable_ids = {
+    VIDPID{0x1189, 0x8840}, VIDPID{0x1189, 0x8842}, VIDPID{0x1189, 0x8890}
 };
 
-class Transport {
+using DeviceList = std::map<DeviceInfo, std::string>;
+
+inline bool supported_device(uint16_t vid, uint16_t pid) {
+    for (const auto& id : acceptable_ids) {
+        if (id.vendor_id == vid && id.product_id == pid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Never choose an arbitrary device/interface when several match.
+inline DeviceInfo select_hid_device(const DeviceList& devices, uint16_t vid = 0,
+                                    uint16_t pid = 0, std::string_view path = {},
+                                    std::string_view serial = {}) {
+    const DeviceInfo* selected = nullptr;
+    std::string candidates;
+    size_t count = 0;
+    for (const auto& [device, description] : devices) {
+        if (!supported_device(device.vendor_id, device.product_id) ||
+            device.path.empty() ||
+            (vid && device.vendor_id != vid) ||
+            (pid && device.product_id != pid) ||
+            (!path.empty() && device.path != path) ||
+            (!serial.empty() && device.serial_number != serial)) {
+            continue;
+        }
+        selected = &device;
+        ++count;
+        candidates += "\n  " + description;
+    }
+    if (count == 0) {
+        throw std::runtime_error("Подходящий HID-интерфейс не найден.");
+    }
+    if (count != 1) {
+        throw std::runtime_error("Найдено несколько HID-интерфейсов. Укажите --path:" + candidates);
+    }
+    return *selected;
+}
+
+// Minimal API adapter; a fake API can be injected by unit tests.
+struct NativeHidApi {
+    using Handle = hid_device;
+    using Info = hid_device_info;
+
+    static int init() { return hid_init(); }
+    static int exit() noexcept { return hid_exit(); }
+    static Info* enumerate(uint16_t vid, uint16_t pid) { return hid_enumerate(vid, pid); }
+    static void free_enumeration(Info* info) noexcept { hid_free_enumeration(info); }
+    static Handle* open_path(const char* path) { return hid_open_path(path); }
+    static void close(Handle* handle) noexcept { hid_close(handle); }
+    static int write(Handle* handle, const uint8_t* data, size_t size) {
+        return hid_write(handle, data, size);
+    }
+    static int read_timeout(Handle* handle, uint8_t* data, size_t size, int timeout) {
+        return hid_read_timeout(handle, data, size, timeout);
+    }
+};
+
+class HidInitError : public std::runtime_error {
 public:
-    Transport(uint16_t vendor_id, uint16_t product_id, char* serial_number = nullptr) {
-        open(vendor_id, product_id, serial_number);
+    HidInitError() : std::runtime_error("Не удалось инициализировать HIDAPI.") {}
+};
+
+// HIDAPI has library-wide init/exit. Enumeration and open handles hold
+// independent leases, so enumerating cannot shut down an active connection.
+template <typename Api>
+class HidContext {
+public:
+    HidContext() {
+        std::lock_guard lock(mutex);
+        if (users == 0 && Api::init() != 0) {
+            throw HidInitError();
+        }
+        ++users;
     }
 
-    ~Transport() {
-        close();
+    ~HidContext() noexcept {
+        std::lock_guard lock(mutex);
+        if (--users == 0) {
+            Api::exit();
+        }
     }
 
-    // Перечисление с возможными кодами ошибок
+    HidContext(const HidContext&) = delete;
+    HidContext& operator=(const HidContext&) = delete;
+    HidContext(HidContext&&) = delete;
+    HidContext& operator=(HidContext&&) = delete;
+
+private:
+    inline static std::mutex mutex;
+    inline static size_t users = 0;
+};
+
+// Convert HIDAPI display strings to UTF-8 without changing global locale.
+// Supports both UTF-16 wchar_t (Windows) and UTF-32 wchar_t (Linux/macOS).
+inline std::string hid_wide_to_utf8(const wchar_t* text) {
+    if (!text) {
+        return {};
+    }
+    std::string result;
+    for (size_t i = 0; text[i] != 0; ++i) {
+        uint32_t cp = static_cast<uint32_t>(text[i]);
+        if constexpr (sizeof(wchar_t) == 2) {
+            if (cp >= 0xd800 && cp <= 0xdbff) {
+                const auto next = static_cast<uint32_t>(text[i + 1]);
+                if (next >= 0xdc00 && next <= 0xdfff) {
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + next - 0xdc00;
+                    ++i;
+                }
+            }
+        }
+        if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+            cp = 0xfffd;
+        }
+        auto byte = [&](uint32_t value) { result.push_back(static_cast<char>(value)); };
+        if (cp < 0x80) {
+            byte(cp);
+        } else if (cp < 0x800) {
+            byte(0xc0 | (cp >> 6));
+            byte(0x80 | (cp & 0x3f));
+        } else if (cp < 0x10000) {
+            byte(0xe0 | (cp >> 12));
+            byte(0x80 | ((cp >> 6) & 0x3f));
+            byte(0x80 | (cp & 0x3f));
+        } else {
+            byte(0xf0 | (cp >> 18));
+            byte(0x80 | ((cp >> 12) & 0x3f));
+            byte(0x80 | ((cp >> 6) & 0x3f));
+            byte(0x80 | (cp & 0x3f));
+        }
+    }
+    return result;
+}
+
+template <typename Api = NativeHidApi>
+class BasicTransport {
+public:
     enum class TransportError : uint8_t {
         HidapiInitError = 0,
         UnknownError = 255
     };
 
-    static std::expected<std::map<DeviceInfo, std::string>, TransportError> enumerate_acceptable_devices(uint16_t vendor_id = 0, uint16_t product_id = 0) {
-        std::map<DeviceInfo, std::string> filtered_devices;
-        // Инициализация библиотеки HIDAPI
-        if (hid_init() < 0) {
-            LOG_E("Ошибка инициализации HIDAPI при опросе доступных устройств.");
-            return std::unexpected(TransportError::HidapiInitError);
-        }
-
-        // Если VID&PID установлены, опрашиваем только устройства с подобными идентификаторами
-        // В противном случае, опрашиваем все допустимые комбинации идентификаторов
-        if (vendor_id && product_id) {
-            enumerate(vendor_id, product_id, filtered_devices);
-        } else {
-            for (auto id : acceptale_ids) {
-                enumerate(id.vendor_id, id.product_id, filtered_devices);
-            }
-        }
-
-        hid_exit();
-
-        return filtered_devices;
-    }
-
-    bool connected() {
-        return handle != nullptr;
-    }
-
-    int send(const uint8_t* data, const uint8_t size)  {
-        if (!connected()) {
-            LOG_E("Устройство {} не подключено.", info());
-            return -1;
-        }
-        if (size == 0) {
-            LOG_W("Нет данных для отправки.");
-            return 0;
-        }
-        int bytes_written = hid_write(handle, data, size);
-        if (bytes_written < 0) {
-            LOG_E("Не удалось записать данные на устройство {}.", info());
-            close();
-        }
-        return bytes_written;
-    }
-
-    int receive(uint8_t* data) {
-        if (!connected()) {
-            LOG_E("Устройство {} не подключено.", info());
-            return -1;
-        }
-        LOG_D("Ожидание данных (неблокирующее чтение)...");
-
-        // Длительность таймаута в миллисекундах
-        int timeout_ms = 50;
-
-        // hid_read_timeout блокируется до тех пор, пока устройство не отправит отчёт или пока не истечет время таймаута
-        int bytes_read = hid_read_timeout(handle, data, response_max_size, timeout_ms);
-
-        if (bytes_read < 0) {
-            LOG_E("Ошибка чтения данных из устройства {}.", info());
-            close();
-        } else {
-            LOG_D("Прочитано байт: {}:", bytes_read);
-            if (bytes_read > 0) {
-                std::stringstream ss("");
-                for (int i = 0; i < bytes_read; ++i) {
-                    ss << std::format("{:02x}", static_cast<int>(data[i])) << " ";
-                }
-                LOG_D("Данные: {}", ss.str().c_str());
-            }
-        }
-        return bytes_read;
-    }
-
-    static std::string info(uint16_t vid, uint16_t pid) {
-        return std::format("VID={:#04x} PID={:#04x}", vid, pid);
-    }
-
-    std::string info() {
-        return std::format("VID={:#04x} PID={:#04x}", vendor_id, product_id);
-    }
-
     static constexpr uint8_t response_max_size = 72;
     static constexpr uint8_t packet_max_size = 65;
 
-private:
-    bool validate() {
-        if (vendor_id == 0x1189) {
-            switch (product_id) {
-                case 0x8840:
-                case 0x8842:
-                case 0x8890:
-                    return true;
-            }
-        }
-        return false;
-    }
+    // Legacy VID/PID/SN selection is retained, but is resolved to a unique path.
+    BasicTransport(uint16_t vid, uint16_t pid, const char* serial_number = nullptr)
+        : BasicTransport(resolve_device(vid, pid, {}, serial_number ? serial_number : "")) {}
 
-    void open(const uint16_t vendor_id, const uint16_t product_id, const char* serial_number = nullptr) {
-        this->vendor_id = vendor_id;
-        this->product_id = product_id;
-        this->handle = nullptr;
-
-        if (!validate()) {
-            LOG_E("Недопустимые VID/PID.");
-            return;
+    explicit BasicTransport(const DeviceInfo& selected) : device(selected) {
+        if (!supported_device(device.vendor_id, device.product_id) || device.path.empty() ||
+            device.path.find('\0') != std::string::npos) {
+            throw std::runtime_error("Недопустимый HID-интерфейс.");
         }
-
-        // Инициализация библиотеки HIDAPI
-        if (hid_init() < 0) {
-            LOG_F("Не удалось инициализировать HIDAPI.");
-            return;
-        }
-
-        // Открытие устройства
-        if (serial_number) {
-            std::wstring sn = charToWString(serial_number);
-            handle = hid_open(vendor_id, product_id, sn.c_str());
-        } else {
-            handle = hid_open(vendor_id, product_id, nullptr);
-        }
+        context.emplace();
+        handle.reset(Api::open_path(device.path.c_str()));
         if (!handle) {
-            LOG_E("Не удалось открыть устройство {}. Проверьте VID/PID или права доступа (sudo).", info());
-            hid_exit();
-            return;
+            throw std::runtime_error("Не удалось открыть HID-интерфейс: " + device.path);
         }
-
         LOG_I("Успешное подключение к устройству {}.", info());
     }
 
-    static void enumerate(uint16_t vid, uint16_t pid, std::map<DeviceInfo, std::string>& filtered_devices) {
-        struct hid_device_info *devs, *cur_dev;
+    ~BasicTransport() = default;
+    BasicTransport(const BasicTransport&) = delete;
+    BasicTransport& operator=(const BasicTransport&) = delete;
+    BasicTransport(BasicTransport&&) = delete;
+    BasicTransport& operator=(BasicTransport&&) = delete;
 
-        // Получение списка всех HID-устройств
-        // Если передать (0, 0), функция вернет абсолютно все устройства.
-        // Можно указать конкретные (vendor_id, product_id) для фильтрации.
-        devs = hid_enumerate(vid, pid);
-        cur_dev = devs;
-        
-        if (devs) {
-            // Обход списка устройств
-            while (cur_dev) {
-                LOG_D("Устройство обнаружено:");
-                LOG_D("  {}", info(cur_dev->vendor_id, cur_dev->product_id));
-                LOG_D("  Путь: {}", cur_dev->path);
-                
-                // Вывод строк (они хранятся в формате wchar_t)
-                std::string serial_number = wcharToString(cur_dev->serial_number);
-                std::string manufacturer_string = wcharToString(cur_dev->manufacturer_string);
-                std::string product_string = wcharToString(cur_dev->product_string);
-                LOG_D("  Серийник: {}", serial_number);
-                LOG_D("  Производитель: {}", manufacturer_string);
-                LOG_D("  Продукт: {}", product_string);
-                
-                LOG_D("  Интерфейс: {}", cur_dev->interface_number);
-                LOG_D("-----------------------------------------\n");
-
-                std::string device_description = info(cur_dev->vendor_id, cur_dev->product_id) + " SN=" + serial_number;
-
-                filtered_devices.insert(std::make_pair(DeviceInfo { .vendor_id = cur_dev->vendor_id,
-                    .product_id = cur_dev->product_id,
-                    .serial_number =  serial_number}, device_description));
-                
-                cur_dev = cur_dev->next;
+    static std::expected<DeviceList, TransportError> enumerate_acceptable_devices(
+        uint16_t vid = 0, uint16_t pid = 0) {
+        try {
+            HidContext<Api> lease;
+            DeviceList devices;
+            for (const auto& id : acceptable_ids) {
+                if ((!vid || vid == id.vendor_id) && (!pid || pid == id.product_id)) {
+                    enumerate(id.vendor_id, id.product_id, devices);
+                }
             }
-
-            // Освобождение памяти, выделенной под список устройств
-            hid_free_enumeration(devs);
-        } else {
-            LOG_I("HID-устройства не найдены по маске {}.", info(vid, pid));
+            return devices;
+        } catch (const HidInitError&) {
+            return std::unexpected(TransportError::HidapiInitError);
         }
     }
 
-    void close() {
-        // Закрытие дескриптора и освобождение ресурсов
-        if (handle) {
-            hid_close(handle);
-            handle = nullptr;
+    static DeviceInfo resolve_device(uint16_t vid = 0, uint16_t pid = 0,
+                                     std::string_view path = {}, std::string_view serial = {}) {
+        auto devices = enumerate_acceptable_devices(vid, pid);
+        if (!devices) {
+            throw HidInitError();
         }
-        hid_exit();
-        LOG_I("Успешное отключение от устройства {}.", info());
+        return select_hid_device(*devices, vid, pid, path, serial);
     }
 
-    static std::string wcharToString(const wchar_t* wide_str) {
-        if (!wide_str) {
-            return "";
+    bool connected() const noexcept { return static_cast<bool>(handle); }
+
+    int send(const uint8_t* data, size_t size) {
+        if (!connected() || !data || size > packet_max_size) {
+            return -1;
         }
-        // Устанавливаем локаль в значение по умолчанию для системы, чтобы корректно обрабатывать локальные кодировки.
-        std::setlocale(LC_CTYPE, ""); 
-    
-        std::mbstate_t state = std::mbstate_t();
-        
-        // Рассчитываем требуемый размер целевого буфера.
-        size_t len = std::wcsrtombs(nullptr, &wide_str, 0, &state);
-        if (len == static_cast<size_t>(-1)) {
-            return ""; // Ошибка преобразования (обнаружен недопустимый символ)
+        if (size == 0) {
+            return 0;
         }
-    
-        // Выделяем буфер и выполняем преобразование
-        std::vector<char> buffer(len + 1);
-        std::wcsrtombs(buffer.data(), &wide_str, buffer.size(), &state);
-    
-        return std::string(buffer.data());
+        const int written = Api::write(handle.get(), data, size);
+        if (written < 0) {
+            close();
+        }
+        return written;
     }
 
-    static std::wstring charToWString(const char* c_str) {
-        if (!c_str) return L"";
-    
-        // 1. Determine the required size for the wide string buffer
-        size_t new_size = std::mbstowcs(nullptr, c_str, 0) + 1;
-        if (new_size == 0) return L""; // Conversion error
-    
-        // 2. Allocate a buffer inside a temporary std::wstring
-        std::wstring wstr(new_size, L'\0');
-    
-        // 3. Perform the actual conversion
-        std::mbstowcs(&wstr[0], c_str, new_size);
-    
-        // 4. Trim the trailing null terminator character
-        wstr.resize(new_size - 1); 
-        
-        return wstr;
+    // The caller supplies response_max_size bytes, as in the original API.
+    int receive(uint8_t* data) {
+        if (!connected() || !data) {
+            return -1;
+        }
+        const int received = Api::read_timeout(handle.get(), data, response_max_size, 50);
+        if (received < 0 || received > response_max_size) {
+            close();
+            return -1;
+        }
+        if (received > 0) {
+            std::stringstream ss;
+            for (int i = 0; i < received; ++i) {
+                ss << std::format("{:02x}", static_cast<int>(data[i])) << " ";
+            }
+            LOG_D("Прочитано {} байт: {}", received, ss.str());
+        }
+        return received;
     }
 
-    uint16_t vendor_id = 0;
-    uint16_t product_id = 0;
-    hid_device* handle = nullptr;
+    static std::string info(uint16_t vid, uint16_t pid) {
+        return std::format("VID={:#06x} PID={:#06x}", vid, pid);
+    }
+
+    std::string info() const {
+        return info(device.vendor_id, device.product_id) + " path=" + device.path;
+    }
+
+private:
+    struct HandleDeleter {
+        void operator()(typename Api::Handle* value) const noexcept { Api::close(value); }
+    };
+    struct EnumerationDeleter {
+        void operator()(typename Api::Info* value) const noexcept { Api::free_enumeration(value); }
+    };
+
+    static void enumerate(uint16_t vid, uint16_t pid, DeviceList& devices) {
+        std::unique_ptr<typename Api::Info, EnumerationDeleter> list(Api::enumerate(vid, pid));
+        for (auto* entry = list.get(); entry; entry = entry->next) {
+            if (!entry->path || !*entry->path ||
+                entry->vendor_id != vid || entry->product_id != pid) {
+                continue;
+            }
+            DeviceInfo found{
+                .vendor_id = entry->vendor_id,
+                .product_id = entry->product_id,
+                .serial_number = hid_wide_to_utf8(entry->serial_number),
+                .path = entry->path,
+                .interface_number = entry->interface_number,
+                .usage_page = entry->usage_page,
+                .usage = entry->usage
+            };
+            auto description = std::format("{} SN={} IF={} usage={:#06x}:{:#06x} path={}",
+                info(vid, pid), found.serial_number, found.interface_number,
+                found.usage_page, found.usage, found.path);
+            devices.emplace(std::move(found), std::move(description));
+        }
+    }
+
+    void close() noexcept {
+        // Release the handle before its HIDAPI lease, even after I/O errors.
+        handle.reset();
+        context.reset();
+    }
+
+    DeviceInfo device;
+    std::optional<HidContext<Api>> context;
+    std::unique_ptr<typename Api::Handle, HandleDeleter> handle;
 };
+
+using Transport = BasicTransport<>;
