@@ -11,6 +11,7 @@
 
 class Protocol_8890 : BaseDeviceProto {
     public:
+        static constexpr uint8_t max_layers = 3;
         static constexpr uint16_t vendor_id = 0x1189;
         static constexpr uint16_t product_id = 0x8890;
 
@@ -47,9 +48,9 @@ class Protocol_8890 : BaseDeviceProto {
             0x03, 0xaa, 0xaa
         };
 
-        static DevicePacket make_device_type_packet() {
-            // Для 0x8890 этот пакет не нужен
-            return DevicePacket{};
+        static OptionalDevicePacket make_device_type_packet() {
+            // Чтение через этот протокол пока не реализовано
+            return std::nullopt;
         }
 
         static void parse_device_type_response(uint8_t* response, DeviceType& device_type) {
@@ -57,14 +58,14 @@ class Protocol_8890 : BaseDeviceProto {
             device_type.num_encoders = 0;
         }
 
-        static DevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
-            // Для 0x8890 этот пакет не нужен
-            return DevicePacket{};
+        static OptionalDevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
+            // Чтение через этот протокол пока не реализовано
+            return std::nullopt;
         }
 
         static void parse_read_config_response(uint8_t* response, size_t size, std::string& key_value) { }
 
-        static DevicePacket make_start_led_packet(uint8_t layer) {
+        static OptionalDevicePacket make_start_led_packet(uint8_t layer) {
             auto packet = get_packet(start_led);
             packet[2] = layer;
             return packet;
@@ -84,7 +85,7 @@ class Protocol_8890 : BaseDeviceProto {
             return get_packet(end_led);
         }
 
-        static DevicePacket make_start_key_bind_packet(uint8_t layer) {
+        static OptionalDevicePacket make_start_key_bind_packet(uint8_t layer) {
             auto packet = get_packet(start_key_bind);
             packet[2] = layer;
             return packet;
@@ -99,9 +100,11 @@ class Protocol_8890 : BaseDeviceProto {
             // mouse wheel: 0x03, key_id, (layer[1..3] << 4) | type of expansion(3), 0x00,                0x00,                  0x00,      wheel delta, modifiers
             
             std::vector<DevicePacket> result;
+            // Длина и порядковый номер занимают по одному байту.
+            validate_key_config(object, layer, max_layers, 255);
             result.reserve(object.keys.size());
-            uint8_t exp_len = static_cast<uint8_t>(object.keys.size());
-            uint8_t exp_num = 1;
+            const auto exp_len = static_cast<uint8_t>(object.keys.size());
+            size_t exp_num = 1;
             for (auto key : object.keys) {
                 auto packet = get_packet(key_bind);
                 packet[1] = object.key_id;
@@ -129,7 +132,7 @@ class Protocol_8890 : BaseDeviceProto {
                 if (exp_type == static_cast<uint8_t>(KeyType::WellKnownKey)) {
                     // keyboard:    0x03, key_id, (layer[1..3] << 4) | type of expansion(1), length of expansion, num in expansion list, modifiers, code
                     packet[3] = exp_len;
-                    packet[4] = exp_num;
+                    packet[4] = static_cast<uint8_t>(exp_num);
                     packet[5] = key.modifier;
                     packet[6] = key.keyboard;
                 } else if (exp_type == static_cast<uint8_t>(KeyType::MultimediaKey)) {

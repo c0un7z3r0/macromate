@@ -26,31 +26,53 @@ void DeviceConfigSerDe::set_config_file(const std::string& config_file) {
 }
 
 void DeviceConfigSerDe::serialize_device_config(const DeviceConfig& config) {
+    // Ошибка вложенного массива должна обнаружиться до записи файла.
+    for (const auto& layer : config.layers) {
+        if (!glz::write_json(layer.buttons.values)) {
+            throw std::runtime_error("Не удалось сериализовать массив кнопок.");
+        }
+    }
     switch (config_file_type) {
     case DeviceConfigFileType::JSON:
-        return serialize_json(config);
+        serialize_json(config);
+        break;
     case DeviceConfigFileType::YAML:
-        return serialize_yaml(config);
+        serialize_yaml(config);
+        break;
     case DeviceConfigFileType::TOML:
-        return serialize_toml(config);
+        serialize_toml(config);
+        break;
     default:
-        LOG_E("Невозможно сериализовать файл конфигурации: {}. Неизвестный тип файла.", config_file);
-        return;
+        throw std::runtime_error("Неизвестный тип файла конфигурации: " + config_file);
+    }
+    for (const auto& layer : config.layers) {
+        if (layer.buttons.codec_error) {
+            throw std::runtime_error("Не удалось сериализовать массив кнопок.");
+        }
     }
 }
 
 void DeviceConfigSerDe::deserialize_device_config(DeviceConfig& config) {
+    DeviceConfig parsed{};
     switch (config_file_type) {
     case DeviceConfigFileType::JSON:
-        return deserialize_json(config);
+        deserialize_json(parsed);
+        break;
     case DeviceConfigFileType::YAML:
-        return deserialize_yaml(config);
+        deserialize_yaml(parsed);
+        break;
     case DeviceConfigFileType::TOML:
-        return deserialize_toml(config);
+        deserialize_toml(parsed);
+        break;
     default:
-        LOG_E("Невозможно десериализовать файл конфигурации: {}. Неизвестный тип файла.", config_file);
-        return;
+        throw std::runtime_error("Неизвестный тип файла конфигурации: " + config_file);
     }
+    for (const auto& layer : parsed.layers) {
+        if (layer.buttons.codec_error) {
+            throw std::runtime_error("Некорректный JSON-массив кнопок.");
+        }
+    }
+    config = std::move(parsed);
 }
 
 void DeviceConfigSerDe::serialize_json(const DeviceConfig& config) {
@@ -58,7 +80,7 @@ void DeviceConfigSerDe::serialize_json(const DeviceConfig& config) {
     auto error = glz::write_file_json(config, config_file, json_data);
     if (error) {
         log_error_ctx(error);
-        return;
+        throw std::runtime_error("Ошибка обработки файла конфигурации: " + config_file);
     }
     LOG_D("JSON: {}", json_data);
 }
@@ -68,7 +90,7 @@ void DeviceConfigSerDe::serialize_yaml(const DeviceConfig& config) {
     auto error = glz::write_file_yaml(config, config_file, yaml_data);
     if (error) {
         log_error_ctx(error);
-        return;
+        throw std::runtime_error("Ошибка обработки файла конфигурации: " + config_file);
     }
     LOG_D("YAML: {}", yaml_data);
 }
@@ -78,7 +100,7 @@ void DeviceConfigSerDe::serialize_toml(const DeviceConfig& config) {
     auto error = glz::write_file_toml(config, config_file, toml_data);
     if (error) {
         log_error_ctx(error);
-        return;
+        throw std::runtime_error("Ошибка обработки файла конфигурации: " + config_file);
     }
     LOG_D("TOML: {}", toml_data);
 }
@@ -88,7 +110,7 @@ void DeviceConfigSerDe::deserialize_json(DeviceConfig& config) {
     auto error = glz::read_file_json(config, config_file, json_data);
     if (error) {
         log_error_ctx(error);
-        return;
+        throw std::runtime_error("Ошибка обработки файла конфигурации: " + config_file);
     }
     LOG_D("JSON: {}", json_data);
 }
@@ -98,7 +120,7 @@ void DeviceConfigSerDe::deserialize_yaml(DeviceConfig& config) {
     auto error = glz::read_file_yaml(config, config_file, yaml_data);
     if (error) {
         log_error_ctx(error);
-        return;
+        throw std::runtime_error("Ошибка обработки файла конфигурации: " + config_file);
     }
     LOG_D("YAML: {}", yaml_data);
 }
@@ -108,7 +130,7 @@ void DeviceConfigSerDe::deserialize_toml(DeviceConfig& config) {
     auto error = glz::read_file_toml(config, config_file, toml_data);
     if (error) {
         log_error_ctx(error);
-        return;
+        throw std::runtime_error("Ошибка обработки файла конфигурации: " + config_file);
     }
     LOG_D("TOML: {}", toml_data);
 }

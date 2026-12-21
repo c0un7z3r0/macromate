@@ -45,7 +45,12 @@ int LedModeCommand::execute()
 
     uint8_t layer;
     try {
-        layer = static_cast<uint8_t>(std::stoi(layer_));
+        size_t parsed = 0;
+        const int value = std::stoi(layer_, &parsed);
+        if (parsed != layer_.size() || value < 1 || value > 255) {
+            throw std::runtime_error("Недопустимый номер слоя.");
+        }
+        layer = static_cast<uint8_t>(value);
     } catch (const std::exception& e) {
         LOG_E("Слой не указан либо указан неверно. Дальнейшая работа невозможна.");
         return -1;
@@ -59,7 +64,5 @@ int LedModeCommand::execute()
         LOG_D("Цвет не указан либо невалиден: '{}'. Будет выбран 'cyan'", print_me);
     });
 
-    program_led(vid, pid, layer, mode, color);
-
-    return 0;
+    return program_led(vid, pid, layer, mode, color);
 }

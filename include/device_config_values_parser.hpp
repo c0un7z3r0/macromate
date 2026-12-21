@@ -1,10 +1,15 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <format>
 #include <string>
 #include <regex>
+#include <sstream>
 #include <vector>
+#include <utility>
 
 #include "device_config_structs.hpp"
 #include "device_structs.hpp"
@@ -87,6 +92,49 @@ using KeyConfigLayer = std::vector<KeyConfigObject>;
 
 using KeyConfigLayers = std::vector<KeyConfigLayer>;
 
+inline bool is_keyboard_action(KeyConfigSubObjectType type) {
+    return type == KeyConfigSubObjectType::KEYBOARD || type == KeyConfigSubObjectType::MODIFIER;
+}
+
+// Общие проверки перед записью в поля HID-пакета, в том числе при
+// прямом вызове кодировщика без текстового парсера.
+inline void validate_key_config(const KeyConfigObject& object, uint8_t layer,
+                                uint8_t max_layers, size_t max_macro_length) {
+    if (layer == 0 || layer > max_layers || object.key_id == 0) {
+        throw std::runtime_error("Недопустимый номер слоя или клавиши.");
+    }
+    if (object.keys.empty() || object.keys.size() > max_macro_length) {
+        throw std::runtime_error("Недопустимая длина последовательности макроса.");
+    }
+    const auto fits_byte = [](int value) {
+        return value >= std::numeric_limits<int8_t>::min() &&
+               value <= std::numeric_limits<int8_t>::max();
+    };
+    for (const auto& key : object.keys) {
+        switch (key.type) {
+        case KeyConfigSubObjectType::MODIFIER:
+        case KeyConfigSubObjectType::KEYBOARD:
+        case KeyConfigSubObjectType::MULTIMEDIA:
+        case KeyConfigSubObjectType::CLICK:
+            break;
+        case KeyConfigSubObjectType::MOVE:
+        case KeyConfigSubObjectType::DRAG:
+            if (!fits_byte(key.num2)) {
+                throw std::runtime_error("Координата мыши выходит за пределы int8_t.");
+            }
+            [[fallthrough]];
+        case KeyConfigSubObjectType::WHEEL:
+            if (!fits_byte(key.num1)) {
+                throw std::runtime_error("Значение мыши выходит за пределы int8_t.");
+            }
+            break;
+        default:
+            throw std::runtime_error("Неизвестный тип команды макроса.");
+        }
+    }
+}
+
+
 class DeviceConfigValuesParser {
 public:
     static DeviceConfigValuesParser& instance() {
@@ -95,9 +143,13 @@ public:
     }
 
     KeyConfigLayers parse_config(DeviceConfig& device_config) {
+        if (device_config.layers.empty() ||
+            device_config.layers.size() > std::numeric_limits<uint8_t>::max()) {
+            throw std::runtime_error("Недопустимое количество слоёв конфигурации.");
+        }
         KeyConfigLayers result;
         result.reserve(device_config.layers.size());
-        for (auto layer : device_config.layers) {
+        for (auto& layer : device_config.layers) {
             KeyConfigLayer result_layer;
             parse_config_layer(layer, result_layer);
             result.emplace_back(result_layer);
@@ -154,9 +206,10 @@ private:
             auto sub_elements_of_click = split_click_buttons_by_plus(match[1].str());
             for (auto click : sub_elements_of_click) {
                 size_t click_code = get_enum_as_uint_from_string<MouseClickCode>(click);
-                if (click_code != ~0UL) {
-                    result.click_codes |= static_cast<uint8_t>(click_code);
+                if (click_code == ~0UL) {
+                    throw std::runtime_error("Неизвестная кнопка мыши: " + click);
                 }
+                result.click_codes |= static_cast<uint8_t>(click_code);
             }
             result.num1 = std::stoi(match[2].str());
             result.num2 = std::stoi(match[3].str());
@@ -172,9 +225,10 @@ private:
             auto sub_elements_of_click = split_click_buttons_by_plus(match[1].str());
             for (auto click : sub_elements_of_click) {
                 size_t click_code = get_enum_as_uint_from_string<MouseClickCode>(click);
-                if (click_code != ~0UL) {
-                    result.click_codes |= static_cast<uint8_t>(click_code);
+                if (click_code == ~0UL) {
+                    throw std::runtime_error("Неизвестная кнопка мыши: " + click);
                 }
+                result.click_codes |= static_cast<uint8_t>(click_code);
             }
         } else if (std::regex_match(sub_token, match, wheel_regex)) {
             // 4. Проверка на WHEEL: wheel(число)
@@ -194,7 +248,7 @@ private:
             result.modifier = maybe_modifier;
         } else {
             // 8. Ошибка парсинга
-            result.type = KeyConfigSubObjectType::UNKNOWN_TYPE;
+            return 1;
         }
 
         return merge_result.merge(result);
@@ -216,7 +270,9 @@ private:
                 current_sub += c;
             } else if (c == '-' && bracket_level == 0) {
                 // Нашли разделитель подэлементов (вне скобок)
-                if (!current_sub.empty()) {
+                if (current_sub.empty()) {
+                    ++errors;
+                } else {
                     errors += classify_subtoken(current_sub, result);
                     current_sub.clear();
                 }
@@ -227,9 +283,11 @@ private:
 
         if (!current_sub.empty()) {
             errors += classify_subtoken(current_sub, result);
+        } else {
+            ++errors;
         }
 
-        if (errors > 0) {
+        if (errors > 0 || bracket_level != 0) {
             result.type = KeyConfigSubObjectType::UNKNOWN_TYPE;
         }
 
@@ -251,18 +309,20 @@ private:
                 current_token += c;
             } else if (c == ',' && bracket_level == 0) {
                 // Нашли разделитель токенов (вне скобок)
-                if (!current_token.empty()) {
-                    result.push_back(parse_token(current_token));
-                    current_token.clear();
+                if (current_token.empty()) {
+                    throw std::runtime_error("Пустой элемент последовательности макроса.");
                 }
+                result.push_back(parse_token(current_token));
+                current_token.clear();
             } else {
                 current_token += c;
             }
         }
         
-        if (!current_token.empty()) {
-            result.push_back(parse_token(current_token));
+        if (current_token.empty() || bracket_level != 0) {
+            throw std::runtime_error("Некорректная последовательность макроса.");
         }
+        result.push_back(parse_token(current_token));
         return result;
     }
 
@@ -276,8 +336,6 @@ private:
         std::smatch match;
 
         if (std::regex_match(input, match, main_regex)) {
-            data.success = true;
-            
             // 1. Извлекаем delay
             if (match[1].matched) {
                 data.delay = std::stoi(match[1].str());
@@ -288,6 +346,9 @@ private:
             // 2. Извлекаем и токенизируем строковую часть
             std::string strings_part = match[2].str();
             data.keys = split_by_comma_with_brackets(strings_part);
+            data.success = !data.keys.empty() && std::none_of(
+                data.keys.begin(), data.keys.end(),
+                [](const auto& key) { return key.type == KeyConfigSubObjectType::UNKNOWN_TYPE; });
         }
 
         if (log_it) {
@@ -334,47 +395,50 @@ private:
         return data;
     }
 
-    void parse_layer_button(std::string button, uint8_t key_id, KeyConfigLayer& result) {
-        auto exist_cmd = get_config_string_tokens(button);
-        exist_cmd.key_id = key_id;
-        if (exist_cmd.success) {
-            result.push_back(exist_cmd);
+    void parse_layer_button(const std::string& button, uint8_t key_id, KeyConfigLayer& result) {
+        // Пустая строка сохраняет прежнюю семантику: не изменять назначение.
+        if (button.empty()) {
+            return;
         }
+        auto command = get_config_string_tokens(button);
+        if (!command.success) {
+            throw std::runtime_error("Некорректное назначение клавиши " +
+                                     std::to_string(key_id) + ": " + button);
+        }
+        command.key_id = key_id;
+        result.push_back(std::move(command));
     }
 
-    void parse_layer_knob(Knob& knob, uint8_t key_id, KeyConfigLayer& result) {
-        auto exist_ccw_cmd = get_config_string_tokens(knob.ccw);
-        exist_ccw_cmd.key_id = key_id;
-        auto exist_press_cmd = get_config_string_tokens(knob.press);
-        exist_press_cmd.key_id = key_id + 1;
-        auto exist_cw_cmd = get_config_string_tokens(knob.cw);
-        exist_cw_cmd.key_id = key_id + 2;
-        if (exist_ccw_cmd.success && exist_press_cmd.success && exist_cw_cmd.success) {
-            result.push_back(exist_ccw_cmd);
-            result.push_back(exist_press_cmd);
-            result.push_back(exist_cw_cmd);
-        }
+    void parse_layer_knob(const Knob& knob, uint8_t key_id, KeyConfigLayer& result) {
+        parse_layer_button(knob.ccw, key_id, result);
+        parse_layer_button(knob.press, static_cast<uint8_t>(key_id + 1), result);
+        parse_layer_button(knob.cw, static_cast<uint8_t>(key_id + 2), result);
     }
 
-    void parse_config_layer(Layer& layer, KeyConfigLayer& result) {
-        for (uint8_t btn_idx = 0; btn_idx < layer.buttons.values.size(); ++btn_idx) {
-            uint8_t key_id = btn_idx + 1;
-            auto button = layer.buttons.values[btn_idx];
-            parse_layer_button(button, key_id, result);
+    void parse_config_layer(const Layer& layer, KeyConfigLayer& result) {
+        // Проверяем до вычисления идентификаторов и преобразования к uint8_t.
+        constexpr auto max_id = std::numeric_limits<uint8_t>::max();
+        const auto buttons = layer.buttons.values.size();
+        const auto knobs = layer.knobs.size();
+        if (buttons > max_id || knobs > (max_id - buttons) / 3) {
+            throw std::runtime_error("Слишком много назначений на одном слое.");
         }
-        if (layer.knobs.size() > 0) {
-            if (layer.buttons.values.size() == 12 && layer.knobs.size() == 4) {
-                // key_id = 13..15 в случае 12 клавиш
-                parse_layer_knob(layer.knobs.back(), layer.buttons.values.size() + 1, result);
-                for (uint8_t knob_idx = 0; knob_idx < layer.knobs.size() - 1; ++knob_idx) {
-                    uint8_t key_id = knob_idx * 3 + 3 + layer.buttons.values.size() + 1;
-                    parse_layer_knob(layer.knobs[knob_idx], key_id, result);
-                }
-            } else {
-                for (uint8_t knob_idx = 0; knob_idx < layer.knobs.size(); ++knob_idx) {
-                    uint8_t key_id = knob_idx * 3 + layer.buttons.values.size() + 1;
-                    parse_layer_knob(layer.knobs[knob_idx], key_id, result);
-                }
+
+        for (size_t btn_idx = 0; btn_idx < buttons; ++btn_idx) {
+            parse_layer_button(layer.buttons.values[btn_idx],
+                               static_cast<uint8_t>(btn_idx + 1), result);
+        }
+        if (buttons == 12 && knobs == 4) {
+            // Энкодер 4 соответствует HID ID 13..15.
+            parse_layer_knob(layer.knobs.back(), static_cast<uint8_t>(buttons + 1), result);
+            for (size_t knob_idx = 0; knob_idx < knobs - 1; ++knob_idx) {
+                parse_layer_knob(layer.knobs[knob_idx],
+                                 static_cast<uint8_t>(buttons + 4 + knob_idx * 3), result);
+            }
+        } else {
+            for (size_t knob_idx = 0; knob_idx < knobs; ++knob_idx) {
+                parse_layer_knob(layer.knobs[knob_idx],
+                                 static_cast<uint8_t>(buttons + 1 + knob_idx * 3), result);
             }
         }
     }

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <exception>
+#include <memory>
 #include <stdexcept>
 
 #include "base_device.hpp"
@@ -67,8 +69,8 @@ static int read_device_config(uint16_t vid, uint16_t pid, std::string& file_name
 
         DeviceConfigSerDe kcsd (file_name);
         kcsd.serialize_device_config(dc);
-    } catch (std::runtime_error& re) {
-        LOG_E("При подключении к устройству произошла ошибка: {}", re.what());
+    } catch (const std::exception& re) {
+        LOG_E("Ошибка операции MacroMate: {}", re.what());
         return -1;
     }
 
@@ -77,17 +79,16 @@ static int read_device_config(uint16_t vid, uint16_t pid, std::string& file_name
 
 static int write_device_config(uint16_t vid, uint16_t pid, std::string& file_name) {
     try {
-        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid);
-
         DeviceConfig dc{};
 
         DeviceConfigSerDe kcsd (file_name);
         kcsd.deserialize_device_config(dc);
 
         auto parsing_result = DeviceConfigValuesParser::instance().parse_config(dc);
+        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid);
         devicePtr->program_keys(parsing_result);
-    } catch (std::runtime_error& re) {
-        LOG_E("При подключении к устройству произошла ошибка: {}", re.what());
+    } catch (const std::exception& re) {
+        LOG_E("Ошибка операции MacroMate: {}", re.what());
         return -1;
     }
 
@@ -99,8 +100,8 @@ static int program_led(uint16_t vid, uint16_t pid, uint8_t layer, LedMode mode, 
         auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid);
 
         devicePtr->program_led(layer, mode, color);
-    } catch (std::runtime_error& re) {
-        LOG_E("При подключении к устройству произошла ошибка: {}", re.what());
+    } catch (const std::exception& re) {
+        LOG_E("Ошибка операции MacroMate: {}", re.what());
         return -1;
     }
 

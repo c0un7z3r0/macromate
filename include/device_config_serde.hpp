@@ -1,6 +1,8 @@
 #pragma once
 
 #include <string>
+#include <stdexcept>
+#include <utility>
 
 #include <glaze/glaze.hpp>
 #include <glaze/yaml.hpp>
@@ -28,13 +30,15 @@ struct glz::meta<Buttons> {
     
     // Лямбда для записи: сериализует вектор в JSON-строку [] и возвращает её как представление
     static constexpr auto to_json = [](const T& s) -> std::string_view {
-        s.buffer = glz::write_json(s.values).value_or("[]");
+        auto json = glz::write_json(s.values);
+        s.codec_error = !json.has_value();
+        s.buffer = json ? std::move(*json) : std::string{};
         return s.buffer;
     };
 
     // Лямбда для чтения: получает строку из файла и преобразует её обратно в вектор
     static constexpr auto from_json = [](T& s, const std::string& str) {
-        std::ignore = glz::read_json(s.values, str);
+        s.codec_error = static_cast<bool>(glz::read_json(s.values, str));
     };
 
     // glz::custom указывает Glaze полностью заменить стандартное поведение для Buttons

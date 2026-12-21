@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string>
 #include <cstring>
+#include <algorithm>
 
 #include "base_device_proto.hpp"
 #include "device_config_structs.hpp"
@@ -13,6 +14,7 @@
 
 class Protocol_8840 : BaseDeviceProto {
     public:
+        static constexpr uint8_t max_layers = 3;
         static constexpr uint16_t vendor_id = 0x1189;
         static constexpr uint16_t product_id = 0x8840;
 
@@ -60,7 +62,7 @@ class Protocol_8840 : BaseDeviceProto {
             0x03, 0xfd, 0xfe, 0xff
         };
 
-        static DevicePacket make_device_type_packet() {
+        static OptionalDevicePacket make_device_type_packet() {
             return get_packet(device_type);
         }
 
@@ -70,7 +72,7 @@ class Protocol_8840 : BaseDeviceProto {
             LOG_D("Разбор типа устройства: клавиши {} энкодеры {}", device_type.num_keys, device_type.num_encoders);
         }
 
-        static DevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
+        static OptionalDevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
             auto packet = get_packet(read_config);
             packet[2] = device_type.num_keys;
             packet[3] = device_type.num_encoders;
@@ -83,10 +85,10 @@ class Protocol_8840 : BaseDeviceProto {
         }
 
         static void parse_read_config_response(const uint8_t* response, size_t size, std::string& key_value) {
-            const KeyMappingResponseData* data = reinterpret_cast<const KeyMappingResponseData*>(response);
             if (size < 65) {
-                return;
+                throw std::runtime_error("Слишком короткий ответ чтения конфигурации.");
             }
+            const KeyMappingResponseData* data = reinterpret_cast<const KeyMappingResponseData*>(response);
 
             KeyMappingWrapper wrapper { data };
             int delay = wrapper.delay();
@@ -128,9 +130,9 @@ class Protocol_8840 : BaseDeviceProto {
             }
         }
 
-        static DevicePacket make_start_led_packet(uint8_t layer) {
+        static OptionalDevicePacket make_start_led_packet(uint8_t layer) {
             // Для 0x884x этот пакет не нужен
-            return DevicePacket{};
+            return std::nullopt;
         }
 
         static DevicePacket make_set_led_packet(uint8_t layer, LedMode mode, LedColor color) {
@@ -158,9 +160,9 @@ class Protocol_8840 : BaseDeviceProto {
             return get_packet(end_led);
         }
 
-        static DevicePacket make_start_key_bind_packet(uint8_t layer) {
+        static OptionalDevicePacket make_start_key_bind_packet(uint8_t layer) {
             // Для 0x884x этот пакет не нужен
-            return DevicePacket{};
+            return std::nullopt;
         }
 
         static std::vector<DevicePacket> make_key_bind_packet(KeyConfigObject& object, uint8_t layer) {
@@ -172,15 +174,20 @@ class Protocol_8840 : BaseDeviceProto {
             // mouse wheel: 0x03, 0xfe, key_id, layer[1..3], type of expansion(3), 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,                modifiers,  0x00,                0x00,                  0x00, wheel delta
             
             std::vector<DevicePacket> result;
-            uint8_t exp_len = static_cast<uint8_t>(object.keys.size());
-            if (exp_len > 18) {
-                LOG_E("Недопустимая длина последовательности макросов.");
-                return result;
+            const auto count = object.keys.size();
+            // Проверяем исходный размер до сужения до uint8_t.
+            validate_key_config(object, layer, max_layers, 18);
+            const auto exp_len = static_cast<uint8_t>(count);
+            const bool keyboard = is_keyboard_action(object.keys.front().type);
+            if ((!keyboard && count != 1) ||
+                (keyboard && !std::all_of(object.keys.begin(), object.keys.end(),
+                    [](const auto& key) { return is_keyboard_action(key.type); }))) {
+                throw std::runtime_error("Протокол 884x не поддерживает такую последовательность макроса.");
             }
             result.reserve(1);
             auto packet = get_packet(key_bind);
             // Базовая инициализация пакета
-            auto base_key = *object.keys.begin();
+            const auto& base_key = object.keys.front();
             packet[2] = object.key_id;
             packet[3] = layer;
             switch (base_key.type) {

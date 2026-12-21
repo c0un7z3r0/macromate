@@ -1,10 +1,14 @@
 #pragma once
 
 #include <array>
+#include <cstring>
+#include <optional>
 
 #include "device_transport.hpp"
 
 using DevicePacket = std::array<uint8_t, Transport::packet_max_size>;
+
+using OptionalDevicePacket = std::optional<DevicePacket>;
 
 class BaseDeviceProto {
 public:

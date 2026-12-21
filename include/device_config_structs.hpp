@@ -16,6 +16,9 @@ struct Buttons {
     // Нужен только для компактной сериализации массива кнопок
     mutable std::string buffer{};
 
+    // Ошибка вложенной JSON-сериализации; не входит в формат файла.
+    mutable bool codec_error = false;
+
     void clear() {
         values.clear();
     }

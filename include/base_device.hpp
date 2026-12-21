@@ -1,293 +1,211 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
+#include "base_device_proto.hpp"
 #include "device_config_structs.hpp"
 #include "device_config_values_parser.hpp"
 #include "device_structs.hpp"
 #include "device_transport.hpp"
 #include "logger.hpp"
 
+// Операции завершаются исключением при ошибке; частичный результат
+// чтения не возвращается вызывающему коду.
 class IDevice {
 public:
     virtual ~IDevice() = default;
 
     virtual DeviceConfig fetch_device_config() = 0;
-
     virtual void program_led(uint8_t layer, LedMode mode, LedColor color) = 0;
-
     virtual void program_keys(KeyConfigLayers& config_keys) = 0;
 };
 
-template <typename Protocol>
+template <typename Protocol, typename TransportType = Transport>
 class Device : public IDevice {
 public:
     Device(char* serial_number = nullptr) :
         transport(Protocol::vendor_id, Protocol::product_id, serial_number) {}
 
-    DeviceConfig fetch_device_config() {
+    // Позволяет тестировать последовательности команд без HID-устройства.
+    template <typename... Args>
+    explicit Device(std::in_place_t, Args&&... args) :
+        transport(std::forward<Args>(args)...) {}
+
+    DeviceConfig fetch_device_config() override {
+        require_connected();
         DeviceConfig config{};
         LOG_I("Чтение информации об устройстве {}.", transport.info());
-        if (!transport.connected()) {
-            LOG_E("Невозможно выполнить команду опроса типа устройства, так как подключение к устройству неактивно.");
-        } else {
-            fetch_device_type(config.device_type);
-            config.num_layers = 255; // Временное значение, которое будет изменено при опросе устройства
-            for (uint8_t layer_num = 1; layer_num <= config.num_layers; layer_num++) {
-                LOG_D("Чтение конфигурации слоя {}", static_cast<int>(layer_num));
-                fetch_device_layer(layer_num, config);
+        fetch_device_type(config.device_type);
+
+        // Протоколы описывают слои 1..3. Счётчик не должен переполняться.
+        for (size_t layer = 1; layer <= Protocol::max_layers; ++layer) {
+            if (!fetch_device_layer(static_cast<uint8_t>(layer), config)) {
+                if (layer == 1) {
+                    throw std::runtime_error("Не получена конфигурация первого слоя.");
+                }
+                break;
             }
-            LOG_I("Информация об устройстве {} прочитана.", transport.info());
-            LOG_I("Количество клавиш: {}; количество энкодеров: {}.", config.device_type.num_keys, config.device_type.num_encoders);
         }
+        config.num_layers = static_cast<int>(config.layers.size());
+        LOG_I("Информация об устройстве {} прочитана.", transport.info());
         return config;
     }
 
-    void program_led(uint8_t layer, LedMode mode, LedColor color) {
-        auto start_command = Protocol::make_start_led_packet(layer);
-
-        if (start_command.empty()) {
-            LOG_D("Команда начала транзакции конфигурирования LED не будет выполнена для устройства {}.", transport.info());
-        } else {
-            int res = transport.send(start_command.data(), start_command.size());
-
-            if (res < 0) {
-                LOG_E("Невозможно выполнить команду начала транзакции конфигурирования LED, так как подключение к устройству было неожиданно закрыто.");
-                return;
-            }
-    
-            if (res == 0) {
-                LOG_W("В результате выполнения команды начала транзакции конфигурирования LED на устройство было отправлено 0 байт. Возможно, устройство занято.");
-                return;
-            }
-        }
-
-        auto set_command = Protocol::make_set_led_packet(layer, mode, color);
-
-        if (set_command.empty()) {
-            LOG_D("Команда конфигурирования LED не будет выполнена для устройства {}.", transport.info());
-        } else {
-            int res = transport.send(set_command.data(), set_command.size());
-
-            if (res < 0) {
-                LOG_E("Невозможно выполнить команду конфигурирования LED, так как подключение к устройству было неожиданно закрыто.");
-                return;
-            }
-    
-            if (res == 0) {
-                LOG_W("В результате выполнения команды конфигурирования LED на устройство было отправлено 0 байт. Возможно, устройство занято.");
-                return;
-            }
-        }
-
-        auto end_command = Protocol::make_end_led_packet();
-
-        if (end_command.empty()) {
-            LOG_D("Команда завершения транзакции конфигурирования LED не будет выполнена для устройства {}.", transport.info());
-        } else {
-            int res = transport.send(end_command.data(), end_command.size());
-
-            if (res < 0) {
-                LOG_E("Невозможно выполнить команду завершения транзакции конфигурирования LED, так как подключение к устройству было неожиданно закрыто.");
-                return;
-            }
-    
-            if (res == 0) {
-                LOG_W("В результате выполнения команды завершения транзакции конфигурирования LED на устройство было отправлено 0 байт. Возможно, устройство занято.");
-                return;
-            }
-        }
+    void program_led(uint8_t layer, LedMode mode, LedColor color) override {
+        require_connected();
+        validate_layer(layer);
+        send_optional(Protocol::make_start_led_packet(layer));
+        send_packet(Protocol::make_set_led_packet(layer, mode, color));
+        send_packet(Protocol::make_end_led_packet());
     }
 
-    void program_keys(KeyConfigLayers& config_layers) {
+    void program_keys(KeyConfigLayers& config_layers) override {
+        require_connected();
+        if (config_layers.empty() || config_layers.size() > Protocol::max_layers) {
+            throw std::runtime_error("Недопустимое количество слоёв конфигурации.");
+        }
+
+        // Все пакеты (включая команды завершения) формируются до первой
+        // HID-записи. Некорректный макрос не приведёт к частичной записи.
+        std::vector<DevicePacket> packets;
+        bool has_bindings = false;
         for (size_t idx = 0; idx < config_layers.size(); ++idx) {
-            uint8_t layer = idx + 1;
-            auto start_key_bind_command = Protocol::make_start_key_bind_packet(layer);
-
-            if (start_key_bind_command.empty()) {
-                LOG_D("Команда начала транзакции конфигурирования клавиш не будет выполнена для устройства {}.", transport.info());
-            } else {
-                int res = transport.send(start_key_bind_command.data(), start_key_bind_command.size());
-    
-                if (res < 0) {
-                    LOG_E("Невозможно выполнить команду начала транзакции конфигурирования клавиш, так как подключение к устройству было неожиданно закрыто.");
-                    return;
-                }
-        
-                if (res == 0) {
-                    LOG_W("В результате выполнения команды начала транзакции конфигурирования клавиш на устройство было отправлено 0 байт. Возможно, устройство занято.");
-                    return;
-                }
-            }
-
-            auto config_keys = config_layers[idx];
-    
-            for (auto config_key : config_keys) {
-                auto key_bind_commands_vector = Protocol::make_key_bind_packet(config_key, layer);
-    
-                if (key_bind_commands_vector.empty()) {
-                    LOG_D("Команда записи значения клавиши не будет выполнена для устройства {}.", transport.info());
-                } else {
-                    for (auto command : key_bind_commands_vector) {
-                        int res = transport.send(command.data(), command.size());
-    
-                        if (res < 0) {
-                            LOG_E("Невозможно выполнить команду записи значения клавиши, так как подключение к устройству было неожиданно закрыто.");
-                            return;
-                        }
-                
-                        if (res == 0) {
-                            LOG_W("В результате выполнения команды записи значения клавиши на устройство было отправлено 0 байт. Возможно, устройство занято.");
-                            return;
-                        }
-                    }
-                }
-            }
-    
-            auto end_commands_vector = Protocol::make_end_key_bind_packets();
-    
-            if (end_commands_vector.empty()) {
-                LOG_D("Команда завершения транзакции конфигурирования клавиш не будет выполнена для устройства {}.", transport.info());
-            } else {
-                for (auto command : end_commands_vector) {
-                    int res = transport.send(command.data(), command.size());
-    
-                    if (res < 0) {
-                        LOG_E("Невозможно выполнить команду завершения транзакции конфигурирования клавиш, так как подключение к устройству было неожиданно закрыто.");
-                        return;
-                    }
-            
-                    if (res == 0) {
-                        LOG_W("В результате выполнения команды завершения транзакции конфигурирования клавиш на устройство было отправлено 0 байт. Возможно, устройство занято.");
-                        return;
-                    }
-                }
-            }
-        }
-    }
-private:
-    void fetch_device_type(DeviceType& device_type) {
-        auto device_type_command = Protocol::make_device_type_packet();
-
-        if (device_type_command.empty()) {
-            LOG_W("Команда опроса типа устройства не будет выполнена для устройства {}. Возможна она не поддерживается.", transport.info());
-        } else {
-            int res = transport.send(device_type_command.data(), device_type_command.size());
-
-            if (res < 0) {
-                LOG_E("Невозможно выполнить команду опроса типа устройства, так как подключение к устройству было неожиданно закрыто.");
-                return;
-            }
-    
-            if (res == 0) {
-                LOG_W("В результате выполнения команды опроса типа устройства на устройство было отправлено 0 байт. Возможно, устройство занято.");
-                return;
-            }
-
-            uint8_t response[Transport::response_max_size];
-
-            res = transport.receive(response);
-    
-            if (res < 0) {
-                LOG_E("Невозможно получить результаты выполнения команды опроса типа устройства, так как подключение к устройству было неожиданно закрыто.");
-                return;
-            }
-    
-            if (res == 0) {
-                LOG_D("Устройство окончило передачу результатов выполнения команды опроса типа устройства.");
-                return;
-            }
-    
-            Protocol::parse_device_type_response(response, device_type);
-        }
-    }
-
-    void fetch_device_layer(uint8_t layer, DeviceConfig& config) {
-        auto read_config_command = Protocol::make_read_config_packet(config.device_type, layer);
-
-        if (read_config_command.empty()) {
-            LOG_W("Команда чтения конфигурации не будет выполнена для устройства {}. Возможна она не поддерживается.", transport.info());
-        } else {
-            int res = transport.send(read_config_command.data(), read_config_command.size());
-
-            if (res < 0) {
-                LOG_E("Невозможно выполнить команду чтения конфигурации, так как подключение к устройству было неожиданно закрыто.");
-                return;
-            }
-
-            if (res == 0) {
-                LOG_W("В результате выполнения команды чтения конфигурации на устройство было отправлено 0 байт. Возможно, устройство занято.");
-                return;
-            }
-
-            uint8_t response[Transport::response_max_size];
-
-            std::vector<std::string> keys;
-
-            do {
-                res = transport.receive(response);
-
-                if (res < 0) {
-                    LOG_E("Невозможно получить результаты выполнения команды опроса типа устройства, так как подключение к устройству было неожиданно закрыто.");
-                    return;
-                }
-
-                if (res == 0) {
-                    LOG_D("Устройство окончило передачу результатов выполнения команды чтения конфигурации.");
-                    break;
-                }
-
-                std::string key_value;
-
-                Protocol::parse_read_config_response(response, res, key_value);
-                keys.push_back(key_value);
-            } while (res > 0);
-
+            const auto layer = static_cast<uint8_t>(idx + 1);
+            auto& keys = config_layers[idx];
             if (keys.empty()) {
-                config.num_layers = layer - 1;
-                LOG_D("На слое {} текущего устройства отсутствуют элементы. В конфигурационном файле количество слоев принудительно изменено на {}.", static_cast<int>(layer), config.num_layers);
-                return;
+                continue;
             }
 
-            LOG_D("На слое {} текущего устройства {} элементов.", static_cast<int>(layer), keys.size());
-
-            if (layer > config.layers.size()) {
-                config.layers.resize(layer); // Слои в бинарном дампе нумеруются от 1 до 3, поэтому размер 3 корректен для индексов 0, 1 и 2
+            if (auto start = Protocol::make_start_key_bind_packet(layer)) {
+                packets.push_back(*start);
             }
-
-            for (int key_num = 0; key_num < config.device_type.num_keys; key_num++) {
-                std::string& key_value = keys.at(key_num);
-
-                config.layers[layer - 1].buttons.values.push_back(key_value); // Нумерация от 1 до 3, всё верно
-            }
-
-            if (config.device_type.num_keys == 12 && config.device_type.num_encoders == 4) {
-                // Энкодеры при чтении с устройства идут в порядке: 4-й, 1-й, 2-й, 3-й
-
-                // 4-й
-                int key_num = config.device_type.num_keys;
-                Knob knob4 { .ccw = keys.at(key_num),
-                            .press = keys.at(key_num + 1),
-                            .cw = keys.at(key_num + 2) };
-
-                for (int key_num = config.device_type.num_keys + 3; key_num < keys.size(); key_num += 3) {
-                    Knob knob { .ccw = keys.at(key_num),
-                                .press = keys.at(key_num + 1),
-                                .cw = keys.at(key_num + 2) };
-                    config.layers[layer - 1].knobs.push_back(knob);
+            for (auto& key : keys) {
+                auto commands = Protocol::make_key_bind_packet(key, layer);
+                if (commands.empty()) {
+                    throw std::runtime_error("Не удалось сформировать пакет назначения клавиши.");
                 }
-
-                config.layers[layer - 1].knobs.push_back(knob4);
-            } else {
-                for (int key_num = config.device_type.num_keys; key_num < keys.size(); key_num += 3) {
-                    Knob knob { .ccw = keys.at(key_num),
-                                .press = keys.at(key_num + 1),
-                                .cw = keys.at(key_num + 2) };
-                    config.layers[layer - 1].knobs.push_back(knob);
-                }
+                has_bindings = true;
+                packets.insert(packets.end(), commands.begin(), commands.end());
             }
+            auto end = Protocol::make_end_key_bind_packets();
+            packets.insert(packets.end(), end.begin(), end.end());
+        }
+        if (!has_bindings) {
+            throw std::runtime_error("Нет назначений для программирования.");
+        }
+        for (const auto& packet : packets) {
+            send_packet(packet);
         }
     }
 
-    Transport transport;
+private:
+    void require_connected() {
+        if (!transport.connected()) {
+            throw std::runtime_error("Устройство не подключено: " + transport.info());
+        }
+    }
+
+    static void validate_layer(uint8_t layer) {
+        if (layer == 0 || layer > Protocol::max_layers) {
+            throw std::runtime_error("Недопустимый номер слоя.");
+        }
+    }
+
+    void send_packet(const DevicePacket& packet) {
+        require_connected();
+        const int sent = transport.send(packet.data(), packet.size());
+        if (sent < 0) {
+            throw std::runtime_error("Ошибка записи HID-отчёта.");
+        }
+        if (sent != static_cast<int>(packet.size())) {
+            throw std::runtime_error("Неполная запись HID-отчёта.");
+        }
+    }
+
+    void send_optional(const OptionalDevicePacket& packet) {
+        if (packet) {
+            send_packet(*packet);
+        }
+    }
+
+    int receive(uint8_t* response) {
+        const int size = transport.receive(response);
+        if (size < 0 || size > Transport::response_max_size) {
+            throw std::runtime_error("Ошибка чтения HID-отчёта.");
+        }
+        return size;
+    }
+
+    void fetch_device_type(DeviceType& device_type) {
+        auto command = Protocol::make_device_type_packet();
+        if (!command) {
+            throw std::runtime_error("Чтение конфигурации не поддерживается этим протоколом.");
+        }
+        send_packet(*command);
+
+        uint8_t response[Transport::response_max_size]{};
+        if (receive(response) < 4) {
+            throw std::runtime_error("Не получен полный ответ о типе устройства.");
+        }
+        Protocol::parse_device_type_response(response, device_type);
+        const int count = device_type.num_keys + 3 * device_type.num_encoders;
+        if (count <= 0 || count > 255) {
+            throw std::runtime_error("Недопустимое количество назначений устройства.");
+        }
+    }
+
+    // false: устройство не прислало назначений для слоя (существующая
+    // эвристика обнаружения конца списка слоёв); ошибки не маскируются.
+    bool fetch_device_layer(uint8_t layer, DeviceConfig& config) {
+        auto command = Protocol::make_read_config_packet(config.device_type, layer);
+        if (!command) {
+            throw std::runtime_error("Чтение конфигурации не поддерживается этим протоколом.");
+        }
+        send_packet(*command);
+
+        const auto expected = static_cast<size_t>(
+            config.device_type.num_keys + 3 * config.device_type.num_encoders);
+        std::vector<std::string> keys;
+        keys.reserve(expected);
+        uint8_t response[Transport::response_max_size]{};
+        while (const int size = receive(response)) {
+            if (keys.size() >= expected) {
+                throw std::runtime_error("Получено слишком много назначений слоя.");
+            }
+            std::string value;
+            Protocol::parse_read_config_response(response, size, value);
+            keys.push_back(std::move(value));
+        }
+        if (keys.empty()) {
+            return false;
+        }
+        if (keys.size() != expected) {
+            throw std::runtime_error("Получена неполная конфигурация слоя.");
+        }
+
+        Layer result{};
+        const auto num_keys = static_cast<size_t>(config.device_type.num_keys);
+        for (size_t i = 0; i < num_keys; ++i) {
+            result.buttons.values.push_back(std::move(keys[i]));
+        }
+        for (size_t i = num_keys; i < keys.size(); i += 3) {
+            result.knobs.push_back(Knob{
+                .ccw = std::move(keys[i]),
+                .press = std::move(keys[i + 1]),
+                .cw = std::move(keys[i + 2])
+            });
+        }
+        if (config.device_type.num_keys == 12 && config.device_type.num_encoders == 4) {
+            // Порядок ответа 4,1,2,3 преобразуется в логический 1,2,3,4.
+            std::rotate(result.knobs.begin(), result.knobs.begin() + 1, result.knobs.end());
+        }
+        config.layers.push_back(std::move(result));
+        return true;
+    }
+
+    TransportType transport;
 };

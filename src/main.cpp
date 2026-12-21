@@ -1,4 +1,6 @@
 #include <CLI/CLI.hpp>
+#include <exception>
+#include "logger.hpp"
 
 #include "read_device_command.hpp"
 #include "write_device_command.hpp"
@@ -21,20 +23,25 @@ int main(int argc, char** argv)
 
     CLI11_PARSE(app, argc, argv);
 
-    if (read.selected()) {
-        return read.execute();
-    }
+    try {
+        if (read.selected()) {
+            return read.execute();
+        }
 
-    if (write.selected()) {
-        return write.execute();
-    }
+        if (write.selected()) {
+            return write.execute();
+        }
 
-    if (status.selected()) {
-        return status.execute();
-    }
+        if (status.selected()) {
+            return status.execute();
+        }
 
-    if (interactive.selected()) {
-        return interactive.execute();
+        if (interactive.selected()) {
+            return interactive.execute();
+        }
+    } catch (const std::exception& e) {
+        LOG_E("Ошибка выполнения команды: {}", e.what());
+        return -1;
     }
 
     return 0;

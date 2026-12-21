@@ -102,7 +102,14 @@ static int interactive_interface(bool fullscreen = false) {
     auto btn_choose_dev = Button("Выбрать устройство", [&] {
         status_message = "Пользователь нажал кнопку «Выбрать устройство».";
         LOG_D("Пользователь нажал кнопку «Выбрать устройство».");
-        std::map<DeviceInfo, std::string> devices = DeviceFactory::enumerate_devices();
+        std::map<DeviceInfo, std::string> devices;
+        try {
+            devices = DeviceFactory::enumerate_devices();
+        } catch (const std::exception& e) {
+            LOG_E("Ошибка поиска устройств: {}", e.what());
+            status_message = "Не удалось получить список устройств. См. логи.";
+            return;
+        }
         device_infos.clear();
         device_names.clear();
         for (const auto& [key, value] : devices) {
@@ -119,8 +126,9 @@ static int interactive_interface(bool fullscreen = false) {
     auto btn_read = Button("Прочитать конфиг", [&] {
         LOG_D("Пользователь нажал кнопку «Прочитать конфиг».");
         if (vid > 0 && pid > 0 && !selected_file_path.empty()) {
-            read_device_config(vid, pid, selected_file_path);
-            status_message = "Пользователь нажал кнопку «Прочитать конфиг».";
+            status_message = read_device_config(vid, pid, selected_file_path) == 0
+                ? "Конфигурация прочитана."
+                : "Ошибка чтения конфигурации. См. логи.";
         } else {
             if (!vid || !pid) {
                 LOG_W("Устройство не выбрано!");
@@ -134,8 +142,9 @@ static int interactive_interface(bool fullscreen = false) {
     auto btn_write = Button("Записать конфиг", [&] {
         LOG_D("Пользователь нажал кнопку «Записать конфиг».");
         if (vid > 0 && pid > 0 && !selected_file_path.empty()) {
-            write_device_config(vid, pid, selected_file_path);
-            status_message = "Пользователь нажал кнопку «Записать конфиг».";
+            status_message = write_device_config(vid, pid, selected_file_path) == 0
+                ? "Конфигурация записана."
+                : "Ошибка записи конфигурации. См. логи.";
         } else {
             if (!vid || !pid) {
                 LOG_W("Устройство не выбрано!");
@@ -162,9 +171,14 @@ static int interactive_interface(bool fullscreen = false) {
             ok = false;
         }
         try {
-            layer_num = std::stoi(layer);
+            size_t parsed = 0;
+            layer_num = std::stoi(layer, &parsed);
+            if (parsed != layer.size() || layer_num < 1 || layer_num > 255) {
+                throw std::runtime_error("Недопустимый номер слоя.");
+            }
         } catch(...) {
             LOG_E("Проверьте ввод номера слоя.");
+            status_message = "Некорректный номер слоя.";
             ok = false;
         }
         auto color = magic_enum::enum_cast<LedColor>(selected_color);
@@ -173,7 +187,10 @@ static int interactive_interface(bool fullscreen = false) {
             ok = false;
         }
         if (ok) {
-            program_led(vid, pid, layer_num, mode.value(), color.value());
+            status_message = program_led(vid, pid, static_cast<uint8_t>(layer_num),
+                                         mode.value(), color.value()) == 0
+                ? "Подсветка запрограммирована."
+                : "Ошибка программирования подсветки. См. логи.";
         }
     });
     auto btn_logs = Button("Логи", [&] {
