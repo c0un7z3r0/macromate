@@ -15,6 +15,7 @@ private:
     std::string pid_;
     std::string path_;
     std::string serial_;
+    int layers_ = 3;
 
     CLI::App* command_ = nullptr;
 };

@@ -56,11 +56,11 @@ public:
 };
 
 static int read_device_config(uint16_t vid, uint16_t pid, std::string& file_name, std::string_view path = {},
-                              std::string_view serial = {}) {
+                              std::string_view serial = {}, size_t requested_layers = default_read_layers) {
     try {
         auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
 
-        DeviceConfig dc = devicePtr->fetch_device_config();
+        DeviceConfig dc = devicePtr->fetch_device_config(requested_layers);
 
         DeviceConfigSerDe kcsd (file_name);
         kcsd.serialize_device_config(dc);

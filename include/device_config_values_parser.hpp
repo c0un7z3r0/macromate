@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -105,6 +106,9 @@ inline void validate_key_config(const KeyConfigObject& object, uint8_t layer,
     }
     if (object.keys.empty() || object.keys.size() > max_macro_length) {
         throw std::runtime_error("Недопустимая длина последовательности макроса.");
+    }
+    if (object.delay < 0 || object.delay > std::numeric_limits<uint16_t>::max()) {
+        throw std::runtime_error("Задержка макроса должна быть в диапазоне 0..65535 мс.");
     }
     const auto fits_byte = [](int value) {
         return value >= std::numeric_limits<int8_t>::min() &&
@@ -338,7 +342,14 @@ private:
         if (std::regex_match(input, match, main_regex)) {
             // 1. Извлекаем delay
             if (match[1].matched) {
-                data.delay = std::stoi(match[1].str());
+                const auto digits = match[1].str();
+                uint16_t delay{};
+                const auto [end, error] = std::from_chars(
+                    digits.data(), digits.data() + digits.size(), delay, 10);
+                if (error != std::errc{} || end != digits.data() + digits.size()) {
+                    throw std::runtime_error("Задержка макроса должна быть в диапазоне 0..65535 мс.");
+                }
+                data.delay = delay;
             } else {
                 data.delay = 0;
             }

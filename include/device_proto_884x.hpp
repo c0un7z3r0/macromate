@@ -16,9 +16,12 @@
 class Protocol_8840 : protected BaseDeviceProto {
     public:
         static constexpr uint8_t max_layers = 3;
+        static constexpr size_t max_macro_length = 17;
+        static_assert(11 + 2 * max_macro_length <= Transport::packet_max_size);
         static constexpr uint16_t vendor_id = 0x1189;
         static constexpr uint16_t product_id = 0x8840;
 
+        /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
         static constexpr uint8_t device_type[] = {
             0x03, 0xfb, 0xfb, 0xfb, 0x02, 0x06, 0x2c, 0xd0, 0x80, 0x00, 0xdc, 0xcf, 0x80, 0x00,
             0xcc, 0xd2, 0x21, 0x01, 0xe0, 0xcf, 0x80, 0x00, 0x2c, 0xd0, 0x80, 0x00, 0x00, 0x00,
@@ -26,7 +29,11 @@ class Protocol_8840 : protected BaseDeviceProto {
             0x38, 0xd0, 0x80, 0x00, 0x70, 0xf5, 0x1e, 0x62, 0x98, 0xda, 0x11, 0x62, 0x0c, 0x80,
             0x00, 0x00, 0x48, 0x09, 0x00, 0x06, 0xff, 0xff, 0xff,
         };
+        */
+        // Экспериментальный сокращённый шаблон; отчёт по-прежнему 65 байт, хвост заполнен нулями.
+        static constexpr uint8_t device_type[] = { 0x03, 0xfb, 0xfb, 0xfb };
 
+        /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
         static constexpr uint8_t read_config[] = {
             // 0x03, 0xfa, keys(2), encoders(3), layer(4)
             0x03, 0xfa, 0x00, 0x00, 0x00, 0x06, 0x00, 0xcc, 0x80, 0x00, 0xc0, 0xcc, 0x80,
@@ -35,6 +42,9 @@ class Protocol_8840 : protected BaseDeviceProto {
             0x00, 0xb0, 0xcc, 0x80, 0x00, 0x40, 0xcd, 0x80, 0x00, 0x88, 0x05, 0x00, 0x06, 0xc0,
             0x0a, 0x10, 0x06, 0xe0, 0xcc, 0x80, 0x00, 0xc7, 0xb6, 0x48,
         };
+        */
+        // Экспериментальный сокращённый шаблон; отчёт по-прежнему 65 байт, хвост заполнен нулями.
+        static constexpr uint8_t read_config[] = { 0x03, 0xfa, 0x00, 0x00, 0x00 };
 
         static constexpr uint8_t set_led[] = {
             // 0x03, 0xfe, 0xb0, layer[1..3], 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, code
@@ -46,12 +56,12 @@ class Protocol_8840 : protected BaseDeviceProto {
         };
 
         static constexpr uint8_t key_bind[] = {
-            // keyboard:    0x03, 0xfe, key_id, layer[1..3], type of expansion(1), 0x00, 0x00, 0x00, 0x00, 0x00, length of expansion, [modifiers, code], ...
-            // media:       0x03, 0xfe, key_id, layer[1..3], type of expansion(2), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,                low,        high
-            // mouse move:  0x03, 0xfe, key_id, layer[1..3], type of expansion(3), 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,                modifiers,  0x00,                x,                     y
-            // mouse drag:  0x03, 0xfe, key_id, layer[1..3], type of expansion(3), 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,                modifiers,  buttons,             x,                     y
-            // mouse click: 0x03, 0xfe, key_id, layer[1..3], type of expansion(3), 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,                modifiers,  buttons
-            // mouse wheel: 0x03, 0xfe, key_id, layer[1..3], type of expansion(3), 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,                modifiers,  0x00,                0x00,                  0x00, wheel delta
+            // keyboard:    0x03, 0xfe, key_id, layer[1..3], type of expansion(1), delay_hi, delay_lo, 0x00, 0x00, 0x00, length of expansion, [modifiers, code], ...
+            // media:       0x03, 0xfe, key_id, layer[1..3], type of expansion(2), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x00,                low,        high
+            // mouse move:  0x03, 0xfe, key_id, layer[1..3], type of expansion(3), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x05,                modifiers,  0x00,                x,                     y
+            // mouse drag:  0x03, 0xfe, key_id, layer[1..3], type of expansion(3), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x05,                modifiers,  buttons,             x,                     y
+            // mouse click: 0x03, 0xfe, key_id, layer[1..3], type of expansion(3), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x01,                modifiers,  buttons
+            // mouse wheel: 0x03, 0xfe, key_id, layer[1..3], type of expansion(3), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x03,                modifiers,  0x00,                0x00,                  0x00, wheel delta
             0x03, 0xfe, 0x00, 0x00, 0x00
         };
 
@@ -100,9 +110,8 @@ class Protocol_8840 : protected BaseDeviceProto {
             // and padding are not validated for normal (non-empty) reports.
             switch (static_cast<KeyType>(response[4])) {
             case KeyType::WellKnownKey:
-                // Keep the 17 response slots from the original decoder;
-                // the 18th slot is not confirmed by an actual response dump.
-                for (size_t idx = 11; idx < 11 + 17 * 2; idx += 2) {
+                // Чтение и запись используют одинаковый предел: 17 пар.
+                for (size_t idx = 11; idx < 11 + max_macro_length * 2; idx += 2) {
                     KeyModAndCodeData key{response[idx], response[idx + 1]};
                     if (!key.empty()) {
                         if (!value.empty()) value += ',';
@@ -139,7 +148,7 @@ class Protocol_8840 : protected BaseDeviceProto {
                 // the known keyboard/action region is empty. Unknown types
                 // must never silently become empty strings.
                 if (response[4] != 0 || delay != 0 ||
-                    !std::all_of(response.begin() + 10, response.begin() + 45,
+                    !std::all_of(response.begin() + 10, response.begin() + 11 + max_macro_length * 2,
                                  [](uint8_t byte) { return byte == 0; })) {
                     throw std::runtime_error("Неизвестный тип назначения HID.");
                 }
@@ -217,17 +226,17 @@ class Protocol_8840 : protected BaseDeviceProto {
         }
 
         static std::vector<DevicePacket> make_key_bind_packet(KeyConfigObject& object, uint8_t layer) {
-            // keyboard:    0x03, 0xfe, key_id, layer[1..3], type of expansion(1), 0x00, 0x00, 0x00, 0x00, 0x00, length of expansion, [modifiers, code], ...
-            // media:       0x03, 0xfe, key_id, layer[1..3], type of expansion(2), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,                low,        high
-            // mouse move:  0x03, 0xfe, key_id, layer[1..3], type of expansion(3), 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,                modifiers,  0x00,                x,                     y
-            // mouse drag:  0x03, 0xfe, key_id, layer[1..3], type of expansion(3), 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,                modifiers,  buttons,             x,                     y
-            // mouse click: 0x03, 0xfe, key_id, layer[1..3], type of expansion(3), 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,                modifiers,  buttons
-            // mouse wheel: 0x03, 0xfe, key_id, layer[1..3], type of expansion(3), 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,                modifiers,  0x00,                0x00,                  0x00, wheel delta
+            // keyboard:    0x03, 0xfe, key_id, layer[1..3], type of expansion(1), delay_hi, delay_lo, 0x00, 0x00, 0x00, length of expansion, [modifiers, code], ...
+            // media:       0x03, 0xfe, key_id, layer[1..3], type of expansion(2), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x00,                low,        high
+            // mouse move:  0x03, 0xfe, key_id, layer[1..3], type of expansion(3), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x05,                modifiers,  0x00,                x,                     y
+            // mouse drag:  0x03, 0xfe, key_id, layer[1..3], type of expansion(3), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x05,                modifiers,  buttons,             x,                     y
+            // mouse click: 0x03, 0xfe, key_id, layer[1..3], type of expansion(3), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x01,                modifiers,  buttons
+            // mouse wheel: 0x03, 0xfe, key_id, layer[1..3], type of expansion(3), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x03,                modifiers,  0x00,                0x00,                  0x00, wheel delta
             
             std::vector<DevicePacket> result;
             const auto count = object.keys.size();
             // Проверяем исходный размер до сужения до uint8_t.
-            validate_key_config(object, layer, max_layers, 18);
+            validate_key_config(object, layer, max_layers, max_macro_length);
             const auto exp_len = static_cast<uint8_t>(count);
             const bool keyboard = is_keyboard_action(object.keys.front().type);
             if ((!keyboard && count != 1) ||
@@ -241,6 +250,12 @@ class Protocol_8840 : protected BaseDeviceProto {
             const auto& base_key = object.keys.front();
             packet[2] = object.key_id;
             packet[3] = layer;
+            // P1-07: экспериментально используем то же поле, что в отчёте
+            // чтения 0x03/0xfa (байты 5..6, big-endian). Требуется
+            // подтверждение записью и чтением на 8840/8842.
+            const auto delay = static_cast<uint16_t>(object.delay);
+            packet[5] = static_cast<uint8_t>(delay >> 8);
+            packet[6] = static_cast<uint8_t>(delay & 0xff);
             switch (base_key.type) {
             case KeyConfigSubObjectType::UNKNOWN_TYPE:
             default:
@@ -313,6 +328,7 @@ struct Protocol_8842 : Protocol_8840 {
         static constexpr uint16_t vendor_id = 0x1189;
         static constexpr uint16_t product_id = 0x8842;
 
+        /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
         static constexpr uint8_t device_type[] = {
             0x03, 0xfb, 0xfb, 0xfb, 0x1f, 0x02, 0x3c, 0xd0, 0x80, 0x00, 0xec, 0xcf, 0x80, 0x00,
             0xcc, 0xd2, 0x9b, 0x00, 0xf0, 0xcf, 0x80, 0x00, 0x3c, 0xd0, 0x80, 0x00, 0x56, 0x83,
@@ -320,7 +336,11 @@ struct Protocol_8842 : Protocol_8840 {
             0x48, 0xd0, 0x80, 0x00, 0x70, 0xf5, 0x1e, 0x62, 0x98, 0xda, 0x11, 0x62, 0x0c, 0x80,
             0x00, 0x00, 0x00, 0x82, 0x26, 0x02, 0xff, 0xff, 0xff,
         };
+        */
+        // Экспериментальный сокращённый шаблон; отчёт по-прежнему 65 байт, хвост заполнен нулями.
+        static constexpr uint8_t device_type[] = { 0x03, 0xfb, 0xfb, 0xfb };
 
+        /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
         static constexpr uint8_t read_config[] = {
             // 0x03, 0xfa, keys(2), encoders(3), layer(4)
             0x03, 0xfa, 0x00, 0x00, 0x00, 0x02, 0xe0, 0xcb, 0x80, 0x00, 0xa0, 0xcc, 0x80,
@@ -329,6 +349,9 @@ struct Protocol_8842 : Protocol_8840 {
             0x00, 0x90, 0xcc, 0x80, 0x00, 0x20, 0xcd, 0x80, 0x00, 0xc0, 0x84, 0x26, 0x02, 0xa0,
             0x62, 0x2f, 0x02, 0xc0, 0xcc, 0x80, 0x00, 0xc7, 0xb6, 0xc2,
         };
+        */
+        // Экспериментальный сокращённый шаблон; отчёт по-прежнему 65 байт, хвост заполнен нулями.
+        static constexpr uint8_t read_config[] = { 0x03, 0xfa, 0x00, 0x00, 0x00 };
 
         static OptionalDevicePacket make_device_type_packet() {
             return get_packet(device_type);

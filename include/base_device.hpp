@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <format>
 #include <stdexcept>
 #include <span>
 #include <optional>
@@ -15,13 +16,17 @@
 #include "device_transport.hpp"
 #include "logger.hpp"
 
+// Без документированной команды получения числа слоёв читаем ровно
+// выбранное пользователем число. По умолчанию — все три известных слоя.
+inline constexpr size_t default_read_layers = 3;
+
 // Операции завершаются исключением при ошибке; частичный результат
 // чтения не возвращается вызывающему коду.
 class IDevice {
 public:
     virtual ~IDevice() = default;
 
-    virtual DeviceConfig fetch_device_config() = 0;
+    virtual DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers) = 0;
     virtual void program_led(uint8_t layer, LedMode mode, LedColor color) = 0;
     virtual void program_keys(KeyConfigLayers& config_keys) = 0;
 };
@@ -40,20 +45,19 @@ public:
     explicit Device(std::in_place_t, Args&&... args) :
         transport(std::forward<Args>(args)...) {}
 
-    DeviceConfig fetch_device_config() override {
+    DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers) override {
+        if (requested_layers == 0 || requested_layers > Protocol::max_layers) {
+            throw std::runtime_error("Недопустимое количество слоёв для чтения.");
+        }
         require_connected();
         DeviceConfig config{};
         LOG_I("Чтение информации об устройстве {}.", transport.info());
         fetch_device_type(config.device_type);
 
-        // Протоколы описывают слои 1..3. Счётчик не должен переполняться.
-        for (size_t layer = 1; layer <= Protocol::max_layers; ++layer) {
-            if (!fetch_device_layer(static_cast<uint8_t>(layer), config)) {
-                if (layer == 1) {
-                    throw std::runtime_error("Не получена конфигурация первого слоя.");
-                }
-                break;
-            }
+        // Таймаут любого запрошенного слоя — ошибка, а не доказательство
+        // отсутствия слоя. Частично прочитанный конфиг не возвращается.
+        for (size_t layer = 1; layer <= requested_layers; ++layer) {
+            fetch_device_layer(static_cast<uint8_t>(layer), config);
         }
         config.num_layers = static_cast<int>(config.layers.size());
         LOG_I("Информация об устройстве {} прочитана.", transport.info());
@@ -162,9 +166,10 @@ private:
         }
     }
 
-    // false: устройство не прислало назначений для слоя (существующая
-    // эвристика обнаружения конца списка слоёв); ошибки не маскируются.
-    bool fetch_device_layer(uint8_t layer, DeviceConfig& config) {
+    // Количество ожидаемых назначений известно из типа устройства.
+    // Данные могут поступать с паузами; до полного ответа допускаем
+    // три последовательных таймаута по 50 мс без повторной отправки команды.
+    void fetch_device_layer(uint8_t layer, DeviceConfig& config) {
         auto command = Protocol::make_read_config_packet(config.device_type, layer);
         if (!command) {
             throw std::runtime_error("Чтение конфигурации не поддерживается этим протоколом.");
@@ -177,7 +182,24 @@ private:
         std::vector<std::optional<std::string>> keys(expected);
         size_t received_keys = 0;
         uint8_t response[Transport::response_max_size]{};
-        while (const int size = receive(response)) {
+        constexpr size_t max_consecutive_timeouts = 3;
+        size_t consecutive_timeouts = 0;
+        for (;;) {
+            const int size = receive(response);
+            if (size == 0) {
+                if (received_keys == expected) {
+                    // Один тихий интервал после полного набора позволяет
+                    // обнаружить лишние отчёты до начала следующего слоя.
+                    break;
+                }
+                if (++consecutive_timeouts >= max_consecutive_timeouts) {
+                    throw std::runtime_error(std::format(
+                        "Таймаут чтения слоя {}: получено {} из {} назначений.",
+                        layer, received_keys, expected));
+                }
+                continue;
+            }
+            consecutive_timeouts = 0;
             auto mapping = Protocol::decode_read_config_response(
                 std::span<const uint8_t>(response, static_cast<size_t>(size)));
             if (mapping.layer != layer || mapping.key_id == 0 || mapping.key_id > expected) {
@@ -190,13 +212,7 @@ private:
             slot = std::move(mapping.value);
             ++received_keys;
         }
-        if (received_keys == 0) {
-            return false;
-        }
-        if (received_keys != expected) {
-            throw std::runtime_error("Получена неполная конфигурация слоя.");
-        }
-
+        // The loop exits only after receiving every unique expected ID.
         Layer result{};
         const auto num_keys = static_cast<size_t>(config.device_type.num_keys);
         for (size_t i = 0; i < num_keys; ++i) {
@@ -214,7 +230,6 @@ private:
             std::rotate(result.knobs.begin(), result.knobs.begin() + 1, result.knobs.end());
         }
         config.layers.push_back(std::move(result));
-        return true;
     }
 
     TransportType transport;

@@ -108,6 +108,11 @@ class Protocol_8890 : BaseDeviceProto {
             std::vector<DevicePacket> result;
             // Длина и порядковый номер занимают по одному байту.
             validate_key_config(object, layer, max_layers, 255);
+            // В имеющемся описании 8890 нет поля задержки. Не подменяем
+            // сохранённую задержку нулём и не записываем неизвестные байты.
+            if (object.delay != 0) {
+                throw std::runtime_error("Запись задержки макроса для 8890 пока не поддерживается.");
+            }
             result.reserve(object.keys.size());
             const auto exp_len = static_cast<uint8_t>(object.keys.size());
             size_t exp_num = 1;

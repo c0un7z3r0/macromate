@@ -75,8 +75,13 @@ static int interactive_interface(bool fullscreen = false) {
     // Путь к файлу конфига
     std::string selected_file_path = "";
 
-    // Ввод номера слоя
+    // Ввод номера слоя для LED и точное количество слоёв для чтения.
     std::string layer = "";
+    std::vector<std::string> read_layer_choices = {"1", "2", "3"};
+    int read_layer_index = static_cast<int>(default_read_layers) - 1;
+    auto read_layers_selector = Toggle(
+        &read_layer_choices, &read_layer_index
+    );
 
     // И другие настройки подсветки
     int selected_color = 6; // По умолчанию: «Голубой»
@@ -129,7 +134,8 @@ static int interactive_interface(bool fullscreen = false) {
         LOG_D("Пользователь нажал кнопку «Прочитать конфиг».");
         if (selected_device && !selected_file_path.empty()) {
             status_message = read_device_config(selected_device->vendor_id, selected_device->product_id,
-                selected_file_path, selected_device->path, selected_device->serial_number) == 0
+                selected_file_path, selected_device->path, selected_device->serial_number,
+                static_cast<size_t>(read_layer_index + 1)) == 0
                 ? "Конфигурация прочитана."
                 : "Ошибка чтения конфигурации. См. логи.";
         } else {
@@ -225,6 +231,7 @@ static int interactive_interface(bool fullscreen = false) {
 
     auto menu_container = Container::Vertical({
         menu_container_device_file,
+        read_layers_selector,
         menu_container_read_write,
         menu_container_led,
         btn_logs,
@@ -239,6 +246,10 @@ static int interactive_interface(bool fullscreen = false) {
                 hbox({
                     btn_choose_dev->Render() | flex,
                     btn_file->Render() | flex,
+                }),
+                hbox({
+                    text("Слоёв для чтения: ") | flex,
+                    read_layers_selector->Render() | flex,
                 }),
                 hbox({
                     btn_read->Render() | flex,

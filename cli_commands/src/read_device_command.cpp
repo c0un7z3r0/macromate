@@ -31,6 +31,8 @@ void ReadDeviceCommand::setup(CLI::App& parent) {
 
     command_->add_option("--path", path_, "Exact HIDAPI interface path");
     command_->add_option("--serial", serial_, "Device serial number (UTF-8)");
+    command_->add_option("--layers", layers_, "Exact number of layers to read (1..3, default 3)")
+        ->check(CLI::Range(1, 3));
 }
 
 bool ReadDeviceCommand::selected() const {
@@ -43,5 +45,5 @@ int ReadDeviceCommand::execute() {
 
     LOG_D("Чтение конфига устройства в файл: {}.", file_);
 
-    return read_device_config(vid, pid, file_, path_, serial_);
+    return read_device_config(vid, pid, file_, path_, serial_, static_cast<size_t>(layers_));
 }
