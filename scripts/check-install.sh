@@ -26,6 +26,10 @@ case "$profile" in full|cli|tui) ;; *) fail "invalid profile: $profile";; esac
 for option in "$docs" "$native"; do
     [[ "$option" == ON || "$option" == OFF ]] || fail "invalid option: $option"
 done
+if [[ "$native" == ON ]]; then
+    command -v cmp >/dev/null ||
+        fail "missing verification tool: cmp (install diffutils)"
+fi
 
 printf 'Checking MacroMate %s (%s) at %s\n' "$version" "$profile" "$prefix"
 # CPack portable archives use bin/ and share/ under their top-level directory.
@@ -58,7 +62,15 @@ else
 fi
 if [[ "$native" == ON ]]; then
     require_file "$native_rule"
-    cmp "$data_rule" "$native_rule" || fail "udev rule differs from packaged rule: $native_rule"
+    if cmp -- "$data_rule" "$native_rule"; then
+        :
+    else
+        cmp_status=$?
+        if [[ "$cmp_status" == 1 ]]; then
+            fail "udev rule differs from packaged rule: $native_rule"
+        fi
+        fail "cannot compare udev rules (cmp exit $cmp_status): $data_rule and $native_rule"
+    fi
     require_file "$prefix/share/licenses/macromate/LICENSE"
     require_file "$doc/copyright"
 else

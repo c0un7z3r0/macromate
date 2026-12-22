@@ -39,8 +39,11 @@ Minimal container images may intentionally omit installed documentation.
 The native verification job overrides those exclusions for the test
 installation (dpkg path includes, DNF transaction flags, and a temporary
 pacman configuration without NoExtract filters). It verifies all
-expected files and both applications, then removes the package. This
-does not change user package-manager configuration or package contents.
+expected files and both applications, then removes the package. Native
+installation checks require diffutils (cmp) for byte-for-byte comparison
+of the installed udev rule with its packaged data copy. The verification
+containers explicitly install diffutils. This does not change user
+package-manager configuration or package contents.
 
 Release assets for 1.0.0:
 

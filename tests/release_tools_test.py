@@ -280,6 +280,33 @@ CONFIG
         put(prefix, "share/doc/macromate/copyright")
         put(prefix, "share/licenses/macromate/LICENSE")
         self.script("check-install.sh", prefix, "1.2.3", "full", "OFF", "ON")
+
+        # A missing comparator, a real difference and an I/O failure
+        # must all fail, with distinct and accurate diagnostics.
+        script = self.repo / "scripts/check-install.sh"
+        command = [script, prefix, "1.2.3", "full", "OFF", "ON"]
+        native_rule = prefix / "lib/udev/rules.d/70-macromate.rules"
+        native_rule.write_text("different rule\n")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("udev rule differs from packaged rule", result.stderr)
+        put(prefix, "lib/udev/rules.d/70-macromate.rules")
+
+        limited = self.work / "compare-tools"
+        limited.mkdir()
+        (limited / "bash").symlink_to(shutil.which("bash"))
+        env = dict(os.environ, PATH=str(limited))
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing verification tool: cmp", result.stderr)
+        self.assertNotIn("udev rule differs", result.stderr)
+
+        put(limited, "cmp", "#!/bin/sh\nexit 2\n", executable=True)
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot compare udev rules (cmp exit 2)", result.stderr)
+        self.assertNotIn("udev rule differs", result.stderr)
+
         self.script("check-uninstall.sh", prefix, ok=False)
         shutil.rmtree(prefix)
         self.script("check-uninstall.sh", prefix)

@@ -210,13 +210,13 @@ jobs:
           case "$IMAGE" in
             ubuntu:*|debian:*)
               apt-get update
-              apt-get install -y --no-install-recommends git ca-certificates tar gzip
+              apt-get install -y --no-install-recommends git ca-certificates tar gzip diffutils
               ;;
             fedora:*)
-              dnf install -y git ca-certificates tar gzip
+              dnf install -y git ca-certificates tar gzip diffutils
               ;;
             archlinux:*)
-              pacman -Syu --noconfirm --needed git ca-certificates tar gzip
+              pacman -Syu --noconfirm --needed git ca-certificates tar gzip diffutils
               ;;
           esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
