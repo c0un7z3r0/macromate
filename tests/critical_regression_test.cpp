@@ -292,31 +292,141 @@ TEST(CriticalErrors, VidPidRejectsGarbageInsteadOfSelectingAutomatically) {
 
 // P0-04: validate the original size, not a truncated byte.
 TEST(CriticalMacros, RejectsEmptyAndOverflowing884xMacros) {
-    for (size_t length : {0, 18, 19, 256, 257}) {
+    for (size_t length : {0, 19, 20, 256, 257}) {
         auto macro = keyboard_macro(length);
         EXPECT_THROW(Protocol_8840::make_key_bind_packet(macro, 1), std::runtime_error);
         EXPECT_THROW(Protocol_8842::make_key_bind_packet(macro, 1), std::runtime_error);
     }
-    auto macro = keyboard_macro(17);
-    const auto packets = Protocol_8840::make_key_bind_packet(macro, 1);
-    ASSERT_EQ(packets.size(), 1);
-    EXPECT_EQ(packets[0][10], 17);
-    EXPECT_EQ(packets[0][44], 0x04);
-    EXPECT_EQ(packets[0][45], 0);
-    EXPECT_EQ(Protocol_8842::make_key_bind_packet(macro, 1), packets);
+    for (size_t length : {1, 17, 18}) {
+        auto macro = keyboard_macro(length);
+        macro.delay = 258;
+        DevicePacket expected{0x03, 0xfe, 1, 2, 1, 0x01, 0x02};
+        expected[10] = static_cast<uint8_t>(length);
+        for (size_t i = 0; i < length; ++i) {
+            // Distinct pairs prevent a missing, shifted or duplicated step
+            // from passing the byte-for-byte comparison.
+            macro.keys[i].modifier = static_cast<uint8_t>(1u << (i % 8));
+            macro.keys[i].keyboard = static_cast<uint8_t>(0x04 + i);
+            expected[11 + 2 * i] = macro.keys[i].modifier;
+            expected[12 + 2 * i] = macro.keys[i].keyboard;
+        }
+        const auto packets = Protocol_8840::make_key_bind_packet(macro, 2);
+        ASSERT_EQ(packets.size(), 1);
+        EXPECT_EQ(packets.front().size(), 65);
+        EXPECT_EQ(packets.front(), expected); // includes zero-filled bytes after the last pair
+        EXPECT_EQ(Protocol_8842::make_key_bind_packet(macro, 2), packets);
+    }
 }
 
 TEST(CriticalMacros, RejectsEmptyAndOverflowing8890Macros) {
-    for (size_t length : {0, 256, 257}) {
+    for (size_t length : {0, 6, 18, 255, 256, 257}) {
         auto macro = keyboard_macro(length);
         EXPECT_THROW(Protocol_8890::make_key_bind_packet(macro, 1), std::runtime_error);
     }
-    // This tests the on-wire field width, not the physical firmware limit.
-    auto macro = keyboard_macro(255);
+    for (size_t length = 1; length <= 5; ++length) {
+        auto macro = keyboard_macro(length);
+        for (size_t i = 0; i < length; ++i) {
+            macro.keys[i].modifier = static_cast<uint8_t>(1u << i);
+            macro.keys[i].keyboard = static_cast<uint8_t>(0x04 + i);
+        }
+        const auto packets = Protocol_8890::make_key_bind_packet(macro, 3);
+        ASSERT_EQ(packets.size(), length + 1);
+        // Reset has index 0, not included in the macro length.
+        DevicePacket expected{0x03, 1, 0x31, static_cast<uint8_t>(length), 0, 0, 0};
+        EXPECT_EQ(packets.front(), expected);
+        for (size_t i = 0; i < length; ++i) {
+            expected[4] = static_cast<uint8_t>(i + 1);
+            expected[5] = macro.keys[i].modifier;
+            expected[6] = macro.keys[i].keyboard;
+            EXPECT_EQ(packets[i + 1], expected);
+        }
+    }
+}
+
+TEST(MacroLimitRegression, ModifierOnly8890StillGetsReset) {
+    auto macro = keyboard_macro(1);
+    macro.keys[0] = KeyConfigSubObject{
+        .type = KeyConfigSubObjectType::MODIFIER, .modifier = 0x02};
     const auto packets = Protocol_8890::make_key_bind_packet(macro, 1);
-    ASSERT_EQ(packets.size(), 255);
-    EXPECT_EQ(packets.front()[3], 255);
-    EXPECT_EQ(packets.back()[4], 255);
+    ASSERT_EQ(packets.size(), 2);
+    const DevicePacket reset{0x03, 1, 0x11, 1, 0, 0, 0};
+    const DevicePacket actual_step{0x03, 1, 0x11, 1, 1, 0x02, 0};
+    EXPECT_EQ(packets[0], reset);
+    EXPECT_EQ(packets[1], actual_step);
+}
+
+TEST(MacroLimitRegression, NoResetFor8890MediaOrMouse) {
+    auto macro = keyboard_macro(1);
+    struct Example {
+        KeyConfigSubObject action;
+        DevicePacket expected;
+    };
+    const Example examples[] = {
+        {{.type = KeyConfigSubObjectType::MULTIMEDIA, .multimedia = 0x0223},
+         {0x03, 1, 0x22, 0x23, 0x02}},
+        {{.type = KeyConfigSubObjectType::CLICK, .modifier = 0x01, .click_codes = 0x02},
+         {0x03, 1, 0x23, 2, 0, 0, 0, 1}},
+        {{.type = KeyConfigSubObjectType::MOVE, .modifier = 0x02, .num1 = -7, .num2 = 9},
+         {0x03, 1, 0x23, 0, 0xf9, 9, 0, 2}},
+        {{.type = KeyConfigSubObjectType::DRAG, .modifier = 0x04, .click_codes = 1, .num1 = 7, .num2 = -9},
+         {0x03, 1, 0x23, 1, 7, 0xf7, 0, 4}},
+        {{.type = KeyConfigSubObjectType::WHEEL, .modifier = 0x02, .num1 = -1},
+         {0x03, 1, 0x23, 0, 0, 0, 0xff, 2}}
+    };
+    for (const auto& example : examples) {
+        macro.keys[0] = example.action;
+        const auto packets = Protocol_8890::make_key_bind_packet(macro, 2);
+        ASSERT_EQ(packets.size(), 1);
+        EXPECT_EQ(packets[0], example.expected);
+    }
+}
+
+TEST(MacroLimitRegression, RejectsMixedOrMultipleNonKeyboard8890Actions) {
+    auto macro = keyboard_macro(2);
+    const KeyConfigSubObject media{.type = KeyConfigSubObjectType::MULTIMEDIA, .multimedia = 0x0223};
+    macro.keys[1] = media;
+    EXPECT_THROW(Protocol_8890::make_key_bind_packet(macro, 1), std::runtime_error);
+    std::swap(macro.keys[0], macro.keys[1]);
+    EXPECT_THROW(Protocol_8890::make_key_bind_packet(macro, 1), std::runtime_error);
+    macro.keys[1] = media;
+    EXPECT_THROW(Protocol_8890::make_key_bind_packet(macro, 1), std::runtime_error);
+}
+
+TEST(MacroLimitRegression, ResetIsSentPerKeyboardBinding) {
+    HidExchange exchange;
+    Fake8890 device(std::in_place, exchange);
+    auto first = keyboard_macro(5);
+    auto second = keyboard_macro(1);
+    second.key_id = 2;
+    second.keys[0].modifier = 0x01;
+    KeyConfigLayers keys{{first, second}};
+    device.program_keys(keys);
+    ASSERT_EQ(exchange.sent.size(), 10); // start, (reset+5), (reset+1), end
+    const DevicePacket start{0x03, 0xfe, 1, 1, 1};
+    const DevicePacket reset1{0x03, 1, 0x11, 5, 0, 0, 0};
+    const DevicePacket last1{0x03, 1, 0x11, 5, 5, 0, 4};
+    const DevicePacket reset2{0x03, 2, 0x11, 1, 0, 0, 0};
+    const DevicePacket first2{0x03, 2, 0x11, 1, 1, 1, 4};
+    const DevicePacket end{0x03, 0xaa, 0xaa};
+    EXPECT_EQ(exchange.sent[0], start);
+    EXPECT_EQ(exchange.sent[1], reset1);
+    EXPECT_EQ(exchange.sent[6], last1);
+    EXPECT_EQ(exchange.sent[7], reset2);
+    EXPECT_EQ(exchange.sent[8], first2);
+    EXPECT_EQ(exchange.sent[9], end);
+}
+
+TEST(MacroLimitRegression, OversizedLaterBindingDoesNotWriteAnything) {
+    HidExchange a;
+    Fake8840 first(std::in_place, a);
+    KeyConfigLayers keys884x{{keyboard_macro(1), keyboard_macro(19)}};
+    EXPECT_THROW(first.program_keys(keys884x), std::runtime_error);
+    EXPECT_TRUE(a.sent.empty());
+    HidExchange b;
+    Fake8890 second(std::in_place, b);
+    KeyConfigLayers keys8890{{keyboard_macro(1), keyboard_macro(6)}};
+    EXPECT_THROW(second.program_keys(keys8890), std::runtime_error);
+    EXPECT_TRUE(b.sent.empty());
 }
 
 TEST(CriticalMacros, RejectsUnknownAndUnrepresentableActions) {
@@ -610,20 +720,51 @@ TEST(DelayRegression, DirectEncoderRejectsInvalidDelayAndUnsupported8890Delay) {
     EXPECT_TRUE(exchange.sent.empty());
 }
 
-// P1-09: the read decoder must not interpret a putative eighteenth pair.
-TEST(MacroLimitRegression, ReadsExactlySeventeenKeyboardPairs) {
-    auto macro = keyboard_macro(17);
+// The 18th pair is now valid. A shorter declared count or bytes
+// beyond the actual 18-pair region must not become extra steps.
+TEST(MacroLimitRegression, ReadsEighteenKeyboardPairsAndIgnoresTail) {
+    auto macro = keyboard_macro(18);
+    macro.keys.back().modifier = 0x80;
+    macro.keys.back().keyboard = 0x15; // R
     auto packet = Protocol_8840::make_key_bind_packet(macro, 1).front();
-    packet[1] = 0xfa; // simulate equivalent response layout
-    packet[45] = 0xff;
-    packet[46] = 0xff; // outside the established 17-slot region
+    EXPECT_EQ(packet[45], 0x80);
+    EXPECT_EQ(packet[46], 0x15);
+    packet[1] = 0xfa; // simulate equivalent read layout
+    std::fill(packet.begin() + 47, packet.end(), 0xff);
     std::string expected;
     for (int i = 0; i < 17; ++i) {
         if (i != 0) expected += ',';
         expected += 'A';
     }
+    for (const uint8_t count : {18, 19, 255}) {
+        packet[10] = count;
+        EXPECT_EQ(Protocol_8840::decode_read_config_response(packet).value, expected + ",RWin-R");
+        EXPECT_EQ(Protocol_8842::decode_read_config_response(packet).value, expected + ",RWin-R");
+    }
+    packet[10] = 17;
+    packet[45] = 0xff;
+    packet[46] = 0xff;
     EXPECT_EQ(Protocol_8840::decode_read_config_response(packet).value, expected);
     EXPECT_EQ(Protocol_8842::decode_read_config_response(packet).value, expected);
+}
+
+TEST(MacroLimitRegression, ShortCountDoesNotDecodePadding) {
+    auto report = key_reply();
+    std::fill(report.begin() + 13, report.end(), 0xff);
+    EXPECT_EQ(Protocol_8840::decode_read_config_response(report).value, "A");
+    EXPECT_EQ(Protocol_8842::decode_read_config_response(report).value, "A");
+}
+
+TEST(MacroLimitRegression, ZeroCountMayBeModifierOnly) {
+    auto report = key_reply();
+    report[10] = 0;
+    report[11] = 0x80;
+    report[12] = 0;
+    std::fill(report.begin() + 13, report.end(), 0xff);
+    EXPECT_EQ(Protocol_8840::decode_read_config_response(report).value, "RWin");
+    EXPECT_EQ(Protocol_8842::decode_read_config_response(report).value, "RWin");
+    report[11] = 0;
+    EXPECT_TRUE(Protocol_8840::decode_read_config_response(report).value.empty());
 }
 
 // P1-10: explicit layer count, bounded waiting, no successful partial read.

@@ -18,7 +18,7 @@ struct DeviceCapabilities {
     bool led{};
     bool led_color{}; // selectable predefined colors, not arbitrary RGB
     uint8_t max_layers{};
-    size_t max_macro_length{};
+    size_t max_macro_length{}; // user keyboard steps, excluding protocol-only reset
     uint8_t max_native_led_mode{};
 
     constexpr bool operator==(const DeviceCapabilities&) const = default;
@@ -50,7 +50,7 @@ inline constexpr DeviceCapabilities capabilities_884x{
     .led = true,
     .led_color = true,
     .max_layers = 3,
-    .max_macro_length = 17,
+    .max_macro_length = 18, // 18 (modifier, code) pairs in one 884x report
     .max_native_led_mode = 4 // LedMode::Press
 };
 
@@ -64,7 +64,7 @@ inline constexpr DeviceCapabilities capabilities_8890{
     .led = true,
     .led_color = false,
     .max_layers = 3,
-    .max_macro_length = 255, // width of length/index fields; firmware limit unverified
+    .max_macro_length = 5, // five user steps; index 0 is a separate reset report
     .max_native_led_mode = 2 // higher modes are mapped to Shock
 };
 

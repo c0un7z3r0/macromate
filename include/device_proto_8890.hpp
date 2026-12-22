@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string>
 #include <span>
+#include <algorithm>
 
 #include "base_device_proto.hpp"
 #include "device_config_structs.hpp"
@@ -110,10 +111,33 @@ class Protocol_8890 : BaseDeviceProto {
             // mouse wheel: 0x03, key_id, (layer[1..3] << 4) | type of expansion(3), 0x00,                0x00,                  0x00,      wheel delta, modifiers
             
             std::vector<DevicePacket> result;
-            // Длина и порядковый номер занимают по одному байту.
+            // Validate user steps before adding the protocol-only reset.
             validate_key_config(object, layer, capabilities);
-            result.reserve(object.keys.size());
-            const auto exp_len = static_cast<uint8_t>(object.keys.size());
+            const auto count = object.keys.size();
+            const bool keyboard = is_keyboard_action(object.keys.front().type);
+            // A sequence is a keyboard binding; media/mouse bindings are
+            // standalone reports, with no keyboard length/index fields.
+            if ((!keyboard && count != 1) ||
+                (keyboard && !std::all_of(object.keys.begin(), object.keys.end(),
+                    [](const auto& key) { return is_keyboard_action(key.type); }))) {
+                throw std::runtime_error("Протокол 8890 не поддерживает такую последовательность макроса.");
+            }
+
+            const auto exp_len = static_cast<uint8_t>(count);
+            result.reserve(count + (keyboard ? 1 : 0));
+            if (keyboard) {
+                // Index 0 is a separate initial (0x00, 0x00) report.
+                // It is not counted in exp_len, and indices 1..5 are
+                // still used for the actual keyboard steps.
+                auto reset = get_packet(key_bind);
+                reset[1] = object.key_id;
+                reset[2] = (layer << 4) | static_cast<uint8_t>(KeyType::WellKnownKey);
+                reset[3] = exp_len;
+                reset[4] = 0;
+                reset[5] = 0;
+                reset[6] = 0;
+                result.emplace_back(reset);
+            }
             size_t exp_num = 1;
             for (auto key : object.keys) {
                 auto packet = get_packet(key_bind);

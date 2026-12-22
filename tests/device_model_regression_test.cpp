@@ -30,11 +30,11 @@ TEST(DeviceRegistryRegression, KnownCapabilities) {
     const auto& b = Protocol_8890::capabilities;
     EXPECT_EQ(a, Protocol_8842::capabilities);
     EXPECT_TRUE(a.read_config && a.write_config && a.macro_delay && a.led_color);
-    EXPECT_EQ(a.max_macro_length, 17);
+    EXPECT_EQ(a.max_macro_length, 18);
     EXPECT_EQ(a.max_native_led_mode, static_cast<uint8_t>(LedMode::Press));
     EXPECT_FALSE(b.read_config || b.macro_delay || b.led_color);
     EXPECT_TRUE(b.write_config);
-    EXPECT_EQ(b.max_macro_length, 255);
+    EXPECT_EQ(b.max_macro_length, 5);
     EXPECT_EQ(b.max_native_led_mode, static_cast<uint8_t>(LedMode::Shock));
     for (const auto& device : device_registry) {
         const auto& caps = device.capabilities;

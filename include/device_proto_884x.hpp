@@ -21,7 +21,16 @@ class Protocol_8840 : protected BaseDeviceProto {
         static constexpr const auto& capabilities = descriptor.capabilities;
         static constexpr uint8_t max_layers = capabilities.max_layers;
         static constexpr size_t max_macro_length = capabilities.max_macro_length;
-        static_assert(11 + 2 * max_macro_length <= Transport::packet_max_size);
+        // HIDAPI includes report ID at offset 0. No leading reset pair in
+        // the 884x keyboard record: 18 pairs occupy offsets 11..46.
+        static constexpr size_t keyboard_count_offset = 10;
+        static constexpr size_t keyboard_payload_offset = 11;
+        static constexpr size_t keyboard_pair_size = 2;
+        static constexpr size_t keyboard_payload_end =
+            keyboard_payload_offset + keyboard_pair_size * max_macro_length;
+        static_assert(keyboard_payload_end <= Transport::packet_max_size);
+        static_assert(keyboard_payload_end <= 1 + 50); // within the documented 50-byte record + report ID
+        static_assert(Transport::packet_max_size <= Transport::response_max_size);
         static constexpr uint16_t vendor_id = descriptor.vendor_id;
         static constexpr uint16_t product_id = descriptor.product_id;
 
@@ -102,7 +111,7 @@ class Protocol_8840 : protected BaseDeviceProto {
         }
 
         static DecodedKeyMapping decode_read_config_response(std::span<const uint8_t> response) {
-            if (response.size() < 65 || response[0] != 0x03 || response[1] != 0xfa ||
+            if (response.size() < Transport::packet_max_size || response[0] != 0x03 || response[1] != 0xfa ||
                 response[2] == 0 || response[3] == 0 || response[3] > max_layers) {
                 throw std::runtime_error("Некорректный HID-ответ чтения конфигурации.");
             }
@@ -114,9 +123,16 @@ class Protocol_8840 : protected BaseDeviceProto {
             // Only fields with known meaning are interpreted; reserved bytes
             // and padding are not validated for normal (non-empty) reports.
             switch (static_cast<KeyType>(response[4])) {
-            case KeyType::WellKnownKey:
-                // Чтение и запись используют одинаковый предел: 17 пар.
-                for (size_t idx = 11; idx < 11 + max_macro_length * 2; idx += 2) {
+            case KeyType::WellKnownKey: {
+                // A zero count can denote a single modifier-only binding.
+                // Some firmware echoes a count larger than the 18 stored
+                // pairs; do not read past the actual keyboard region.
+                // With a shorter count the remaining bytes are padding.
+                const size_t count = std::clamp<size_t>(response[keyboard_count_offset],
+                                                       1, max_macro_length);
+                for (size_t idx = keyboard_payload_offset;
+                     idx < keyboard_payload_offset + count * keyboard_pair_size;
+                     idx += keyboard_pair_size) {
                     KeyModAndCodeData key{response[idx], response[idx + 1]};
                     if (!key.empty()) {
                         if (!value.empty()) value += ',';
@@ -124,6 +140,7 @@ class Protocol_8840 : protected BaseDeviceProto {
                     }
                 }
                 break;
+            }
             case KeyType::MultimediaKey: {
                 const auto code = static_cast<uint16_t>(uint16_t(response[11]) |
                                                         (uint16_t(response[12]) << 8));
@@ -153,7 +170,7 @@ class Protocol_8840 : protected BaseDeviceProto {
                 // the known keyboard/action region is empty. Unknown types
                 // must never silently become empty strings.
                 if (response[4] != 0 || delay != 0 ||
-                    !std::all_of(response.begin() + 10, response.begin() + 11 + max_macro_length * 2,
+                    !std::all_of(response.begin() + keyboard_count_offset, response.begin() + keyboard_payload_end,
                                  [](uint8_t byte) { return byte == 0; })) {
                     throw std::runtime_error("Неизвестный тип назначения HID.");
                 }
@@ -265,7 +282,7 @@ class Protocol_8840 : protected BaseDeviceProto {
             case KeyConfigSubObjectType::MODIFIER:
             case KeyConfigSubObjectType::KEYBOARD:
                 packet[4] = static_cast<uint8_t>(KeyType::WellKnownKey);
-                packet[10] = exp_len;
+                packet[keyboard_count_offset] = exp_len;
                 // Далее в цикле ниже...
                 break;
             case KeyConfigSubObjectType::DRAG:
@@ -303,12 +320,13 @@ class Protocol_8840 : protected BaseDeviceProto {
             }
 
             if (packet[4] == static_cast<uint8_t>(KeyType::WellKnownKey)) {
-                size_t packet_idx = 11; // С этого номера в рамках пакета начинается запись макроса
-                for (auto key : object.keys) {
+                size_t packet_idx = keyboard_payload_offset;
+                for (const auto& key : object.keys) {
                     packet[packet_idx] = key.modifier;
                     packet[packet_idx + 1] = key.keyboard;
-                    packet_idx += 2;
+                    packet_idx += keyboard_pair_size;
                 }
+                // get_packet() has already zero-filled the unused tail.
             }
 
             result.emplace_back(packet);
