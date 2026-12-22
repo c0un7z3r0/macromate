@@ -1,32 +1,37 @@
 {
-    "version": 3,
-    "configurePresets": [
-      {
-        "name": "clang-debug-opt",
-        "displayName": "Clang Debug with options",
-        "inherits": ["clang-debug"],
-        "cacheVariables": {
-          "MY_CUSTOM_OPTION": "ON"
-        }
-      },
-      {
-        "name": "clang-release-opt",
-        "displayName": "Clang Release with options",
-        "inherits": ["clang-release"],
-        "cacheVariables": {
-          "MY_CUSTOM_OPTION": "OFF"
-        }
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "clang-debug-opt",
+      "displayName": "Clang Debug with options",
+      "description": "Clang debug build with custom options",
+      "inherits": [
+        "clang-debug"
+      ],
+      "cacheVariables": {
+        "MACROMATE_COMPILE_DEFINITIONS": "MY_CUSTOM_OPTION=1"
       }
-    ],
-    "buildPresets": [
-      {
-        "name": "clang-debug-opt",
-        "configurePreset": "clang-debug-opt"
-      },
-      {
-        "name": "clang-release-opt",
-        "configurePreset": "clang-release-opt"
+    },
+    {
+      "name": "clang-release-opt",
+      "displayName": "Clang Release with options",
+      "description": "Clang release build with custom options",
+      "inherits": [
+        "clang-release"
+      ],
+      "cacheVariables": {
+        "MACROMATE_COMPILE_DEFINITIONS": "MY_CUSTOM_OPTION=0"
       }
-    ]
-  }
-  
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "clang-debug-opt",
+      "configurePreset": "clang-debug-opt"
+    },
+    {
+      "name": "clang-release-opt",
+      "configurePreset": "clang-release-opt"
+    }
+  ]
+}

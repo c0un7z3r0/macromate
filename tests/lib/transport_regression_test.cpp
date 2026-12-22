@@ -203,3 +203,14 @@ TEST(TransportRegression, Utf8ConversionDoesNotRequireProcessLocale) {
     EXPECT_EQ(hid_wide_to_utf8(nullptr), "");
     EXPECT_EQ(hid_wide_to_utf8(L"\u4e2d\U0001f600"), "\xe4\xb8\xad\xf0\x9f\x98\x80");
 }
+
+TEST(TransportRegression, TraceDumpUsesAllReportBytes) {
+    std::array<uint8_t, 65> report{};
+    report.front() = 0x0a;
+    report.back() = 0xff;
+    const auto dump = TestTransport::format_report(report.data(), report.size());
+    EXPECT_EQ(dump.size(), report.size() * 3 - 1);
+    EXPECT_EQ(dump.substr(0, 5), "0a 00");
+    EXPECT_EQ(dump.substr(dump.size() - 2), "ff");
+    EXPECT_TRUE(TestTransport::format_report(report.data(), 0).empty());
+}

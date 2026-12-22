@@ -9,12 +9,10 @@
 #include <thread>
 
 #include "atomic_config_file.hpp"
-#include "background_operation.hpp"
 #include "device_config_values_parser.hpp"
 #include "device_proto_884x.hpp"
 #include "device_proto_8890.hpp"
 #include "devices.hpp"
-#include "shared_functions.hpp"
 
 namespace {
 DeviceConfig two_buttons() {
@@ -162,14 +160,6 @@ TEST(ConfigDiagnostics, IncludesLayerAndKeyInParseError) {
     EXPECT_EQ(run_device_operation("Error", "OK", [] {}).exit_code(), 0);
 }
 
-TEST(ConfigDiagnostics, RejectsMalformedLayerNumbers) {
-    EXPECT_EQ(parse_layer_number("1"), 1);
-    EXPECT_EQ(parse_layer_number("3"), 3);
-    for (const auto* bad : {"", "0", "4", "-1", "1x", " 1", "1 ", "9999999999999"}) {
-        EXPECT_THROW(parse_layer_number(bad), std::runtime_error);
-    }
-}
-
 TEST(AtomicConfig, WriterFailurePreservesOldFileAndRemovesTemporary) {
     TempDirectory dir;
     const auto file = dir.path / "config.json";
@@ -212,36 +202,3 @@ TEST(AtomicConfig, RejectsSymlinkAndDirectory) {
     EXPECT_EQ(read_text(file), "old");
 }
 
-TEST(BackgroundOperation, ReportsProgressAndRejectsConcurrentJob) {
-    BackgroundOperation<int> job;
-    std::promise<void> release;
-    auto gate = release.get_future().share();
-    std::promise<void> started;
-    auto began = started.get_future();
-    auto notify = [] {};
-    const auto accepted = job.start([&](const ProgressCallback& report) {
-        report_progress(report, "test", 2, 5);
-        started.set_value();
-        gate.wait();
-        return 42;
-    }, notify);
-    began.wait();
-    const auto progress = job.progress();
-    const auto duplicate = job.start([](const ProgressCallback&) { return 0; }, notify);
-    const auto premature = job.take_ready();
-    release.set_value();
-    EXPECT_TRUE(accepted);
-    EXPECT_TRUE(job.running());
-    EXPECT_FALSE(duplicate);
-    EXPECT_FALSE(premature);
-    EXPECT_EQ(progress.completed, 2);
-    EXPECT_EQ(progress.total, 5);
-    std::optional<int> result;
-    for (int i = 0; i < 1000 && !result; ++i) {
-        result = job.take_ready();
-        if (!result) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(*result, 42);
-    EXPECT_FALSE(job.running());
-}

@@ -4,7 +4,6 @@
 #include <format>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <vector>
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_options.hpp>
@@ -12,8 +11,11 @@
 #include <ftxui/dom/elements.hpp>
 #include <string>
 #include <optional>
+#include <utility>
 
-#include "interactive_mode_command.hpp"
+#include "interactive_interface.hpp"
+#include "log_history.hpp"
+#include "colors.hpp"
 
 #include "device_structs.hpp"
 #include "device_registry.hpp"
@@ -62,7 +64,7 @@ static std::vector<std::string> get_directory_contents(const fs::path& current_p
 }
 
 /// Run the terminal interface on the main thread. HID operations use one background job.
-static int interactive_interface(bool fullscreen = false) {
+int run_interactive(bool fullscreen, const LogHistory& history) {
     using namespace ftxui;
 
     auto screen = fullscreen ? ScreenInteractive::Fullscreen() : ScreenInteractive::TerminalOutput();
@@ -504,25 +506,11 @@ static int interactive_interface(bool fullscreen = false) {
 
     int current_scroll_index = -1;
     bool auto_scroll = true;
-    int last_known_size = 0; 
+    int last_known_size = 0;
+    LogSnapshot cached_snapshot{0, {}};
+    std::vector<LogEntry> filtered_lines;
 
     auto log_filter_selector = Radiobox(&filter_options, &selected_filter);
-    auto log_filter_selector_with_event = CatchEvent(log_filter_selector, [&](Event event) {
-
-        if (event.is_mouse() && event.mouse().motion == Mouse::Moved) {
-            return false;
-        }
-        if (selected_filter != last_selected_filter &&
-            ((event == Event::Return || event == Event::Character(' ') || event.is_mouse()))) {
-            LOG_D("Log filter changed to: {}", filter_options[selected_filter]);
-            last_selected_filter = selected_filter;
-
-            current_scroll_index = -1;
-            auto_scroll = true;
-            last_known_size = 0; 
-        }
-        return false;
-    });
 
     auto btn_back_logs = Button("Back", [&] {
         active_tab = 0;
@@ -534,29 +522,41 @@ static int interactive_interface(bool fullscreen = false) {
 
         Elements log_elements;
 
-        std::vector<LogEntry> filtered_lines;
-
-        {
-            std::lock_guard<std::mutex> lock(_cached_log_statements_mutex);
-
-            for (const auto& entry : _cached_log_statements) {
-                if (should_show_log(entry.level, selected_filter)) {
-                    filtered_lines.push_back(entry);
-                }
+        const bool filter_changed = selected_filter != last_selected_filter;
+        auto snapshot = history.snapshot_after(cached_snapshot.revision);
+        if (filter_changed || snapshot) {
+            std::optional<std::uint64_t> anchor;
+            if (!auto_scroll && current_scroll_index >= 0 &&
+                static_cast<std::size_t>(current_scroll_index) < filtered_lines.size()) {
+                anchor = filtered_lines[current_scroll_index].sequence;
             }
-        }
-
-        int current_size = (int)filtered_lines.size();
-        if (current_size != last_known_size) {
-            last_known_size = current_size;
+            if (filter_changed) {
+                last_selected_filter = selected_filter;
+                auto_scroll = true;
+                LOG_D("Log filter changed to: {}", filter_options[selected_filter]);
+            }
+            if (snapshot) cached_snapshot = std::move(*snapshot);
+            filtered_lines.clear();
+            for (const auto& entry : cached_snapshot.entries) {
+                if (should_show_log(entry.level, selected_filter)) filtered_lines.push_back(entry);
+            }
+            last_known_size = static_cast<int>(filtered_lines.size());
             if (auto_scroll) {
-                current_scroll_index = current_size - 1;
+                current_scroll_index = last_known_size - 1;
+            } else if (anchor) {
+                const auto it = std::lower_bound(filtered_lines.begin(), filtered_lines.end(), *anchor,
+                    [](const LogEntry& entry, std::uint64_t sequence) { return entry.sequence < sequence; });
+                current_scroll_index = it == filtered_lines.end() ? last_known_size - 1
+                    : static_cast<int>(it - filtered_lines.begin());
+            } else {
+                current_scroll_index = filtered_lines.empty() ? -1 : 0;
             }
         }
+        const int current_size = last_known_size;
 
         if (!filtered_lines.empty()) {
 
-            for (size_t i = 0; i < current_size; ++i) {
+            for (int i = 0; i < current_size; ++i) {
                 const auto& entry = filtered_lines[i];
                 if (i == current_scroll_index && current_scroll_index != -1) {
 
@@ -621,7 +621,7 @@ static int interactive_interface(bool fullscreen = false) {
     });
 
     auto logs_container = Container::Vertical({
-        log_filter_selector_with_event,
+        log_filter_selector,
         interactive_log_viewer,
         btn_back_logs,
     });
@@ -676,38 +676,4 @@ static int interactive_interface(bool fullscreen = false) {
 
     LOG_D("Application exited.");
     return 0;
-}
-
-void InteractiveModeCommand::setup(CLI::App& parent)
-{
-    command_ = parent.add_subcommand(
-        "interactive",
-        "Interactive mode"
-    );
-
-    command_->add_flag(
-        "-f,--fullscreen",
-        fullscreen_,
-        "Fullscreen interactive session"
-    );
-}
-
-bool InteractiveModeCommand::selected() const
-{
-    return command_ != nullptr && *command_;
-}
-
-int InteractiveModeCommand::execute()
-{
-    Settings new_settings = *SettingsManager::instance().get();
-
-    new_settings.interactive = true;
-    
-    SettingsManager::instance().update(
-        std::move(new_settings)
-    );
-
-    LOG_D("Interactive mode selected.");
-
-    return interactive_interface(fullscreen_);
 }

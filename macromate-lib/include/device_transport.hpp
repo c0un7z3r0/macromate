@@ -8,7 +8,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -238,6 +237,9 @@ public:
         if (size == 0) {
             return 0;
         }
+        if (macromate::logging::trace_logging_enabled()) {
+            LOG_T("Write {} bytes: {}", size, format_report(data, size));
+        }
         const int written = Api::write(handle.get(), data, size);
         if (written < 0) {
             close();
@@ -256,14 +258,23 @@ public:
             close();
             return -1;
         }
-        if (received > 0) {
-            std::stringstream ss;
-            for (int i = 0; i < received; ++i) {
-                ss << std::format("{:02x}", static_cast<int>(data[i])) << " ";
-            }
-            LOG_D("Read {} bytes: {}", received, ss.str());
+        if (received > 0 && macromate::logging::trace_logging_enabled()) {
+            LOG_T("Read {} bytes: {}", received, format_report(data, static_cast<size_t>(received)));
         }
         return received;
+    }
+
+    /// Format an entire HID report without truncating or reading past its length.
+    static std::string format_report(const uint8_t* data, size_t size) {
+        std::string output;
+        output.reserve(size * 3);
+        constexpr char hex[] = "0123456789abcdef";
+        for (size_t i = 0; i < size; ++i) {
+            if (i != 0) output += ' ';
+            output += hex[data[i] >> 4];
+            output += hex[data[i] & 0x0f];
+        }
+        return output;
     }
 
     static std::string info(uint16_t vid, uint16_t pid) {

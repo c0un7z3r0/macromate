@@ -8,7 +8,6 @@
 #include "base_device.hpp"
 #include "device_proto_884x.hpp"
 #include "device_proto_8890.hpp"
-#include "shared_functions.hpp"
 
 namespace {
 struct HidExchange {
@@ -297,16 +296,6 @@ TEST(CriticalErrors, InvalidNonemptyAssignmentsAreNotSilentlySkipped) {
     EXPECT_THROW(parser.parse_config(config), std::runtime_error);
 }
 
-TEST(CriticalErrors, VidPidRejectsGarbageInsteadOfSelectingAutomatically) {
-    EXPECT_EQ(get_id(""), 0);
-    EXPECT_EQ(get_id("0x1189"), 0x1189);
-    EXPECT_EQ(get_id("8890"), 0x8890);
-    EXPECT_THROW(get_id("1189xyz"), std::runtime_error);
-    EXPECT_THROW(get_id("10000"), std::runtime_error);
-    EXPECT_THROW(get_id("0x"), std::runtime_error);
-}
-
-// P0-04: validate the original size, not a truncated byte.
 TEST(CriticalMacros, RejectsEmptyAndOverflowing884xMacros) {
     for (size_t length : {0, 19, 20, 256, 257}) {
         auto macro = keyboard_macro(length);

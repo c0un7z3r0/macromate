@@ -31,7 +31,7 @@
       "hidden": true,
       "description": "Enable static analysis with clang-tidy",
       "cacheVariables": {
-        "CMAKE_CXX_CLANG_TIDY": "clang-tidy;--header-filter=${sourceDir}/src/.*"
+        "CMAKE_CXX_CLANG_TIDY": "clang-tidy;--header-filter=${sourceDir}/macromate-[^/]+/(include|src)/.*"
       }
     },
     {

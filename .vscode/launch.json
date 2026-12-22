@@ -2,24 +2,70 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "CMake + LLDB: Debug App",
+            "name": "CMake + LLDB: CLI",
             "type": "lldb",
             "request": "launch",
-            "program": "${command:cmake.launchTargetPath}",
-            //"args": ["read", "-v", "0x1189", "-p", "0x8842", "filename"],
-            "args": ["interactive", "-f"],
-            //"args": ["led", "1", "press", "cyan"],
-            //"args": ["led", "2", "press", "blue"],
-            //"args": ["led", "3", "press", "purple"],
+            "program": "${command:cmake.buildDirectory}/bin/macromate-cli",
+            "args": [
+                "--help"
+            ],
             "cwd": "${workspaceFolder}",
             "expressions": "native",
             "preLaunchTask": "CMake: build"
         },
         {
-            "name": "CMake + LLDB: Debug Tests",
+            "name": "CMake + LLDB: TUI",
             "type": "lldb",
             "request": "launch",
-            "program": "${command:cmake.buildDirectory}/macromate_tests",
+            "program": "${command:cmake.buildDirectory}/bin/macromate-tui",
+            "args": [
+                "-f"
+            ],
+            "cwd": "${workspaceFolder}",
+            "expressions": "native",
+            "preLaunchTask": "CMake: build"
+        },
+        {
+            "name": "CMake + LLDB: Library tests",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${command:cmake.buildDirectory}/bin/macromate_lib_tests",
+            "args": [
+                "--gtest_filter=*"
+            ],
+            "cwd": "${workspaceFolder}",
+            "expressions": "native",
+            "preLaunchTask": "CMake: build"
+        },
+        {
+            "name": "CMake + LLDB: Logging tests",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${command:cmake.buildDirectory}/bin/macromate_logging_tests",
+            "args": [
+                "--gtest_filter=*"
+            ],
+            "cwd": "${workspaceFolder}",
+            "expressions": "native",
+            "preLaunchTask": "CMake: build"
+        },
+        {
+            "name": "CMake + LLDB: CLI tests",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${command:cmake.buildDirectory}/bin/macromate_cli_tests",
+            "args": [
+                "--gtest_filter=*"
+            ],
+            "cwd": "${workspaceFolder}",
+            "expressions": "native",
+            "preLaunchTask": "CMake: build"
+        },
+        {
+            "name": "CMake + LLDB: TUI tests",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${command:cmake.buildDirectory}/bin/macromate_tui_tests",
             "args": [
                 "--gtest_filter=*"
             ],

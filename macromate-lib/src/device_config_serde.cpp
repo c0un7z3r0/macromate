@@ -90,7 +90,7 @@ void DeviceConfigSerDe::serialize_json(const DeviceConfig& config, const std::st
         log_error_ctx(error);
         throw config_file_error(config_file, error);
     }
-    LOG_D("JSON: {}", json_data);
+    LOG_T("JSON: {}", json_data);
 }
 
 void DeviceConfigSerDe::serialize_yaml(const DeviceConfig& config, const std::string& output_path) {
@@ -100,7 +100,7 @@ void DeviceConfigSerDe::serialize_yaml(const DeviceConfig& config, const std::st
         log_error_ctx(error);
         throw config_file_error(config_file, error);
     }
-    LOG_D("YAML: {}", yaml_data);
+    LOG_T("YAML: {}", yaml_data);
 }
 
 void DeviceConfigSerDe::serialize_toml(const DeviceConfig& config, const std::string& output_path) {
@@ -110,7 +110,7 @@ void DeviceConfigSerDe::serialize_toml(const DeviceConfig& config, const std::st
         log_error_ctx(error);
         throw config_file_error(config_file, error);
     }
-    LOG_D("TOML: {}", toml_data);
+    LOG_T("TOML: {}", toml_data);
 }
 
 void DeviceConfigSerDe::deserialize_json(DeviceConfig& config) {
@@ -120,7 +120,7 @@ void DeviceConfigSerDe::deserialize_json(DeviceConfig& config) {
         log_error_ctx(error);
         throw config_file_error(config_file, error);
     }
-    LOG_D("JSON: {}", json_data);
+    LOG_T("JSON: {}", json_data);
 }
 
 void DeviceConfigSerDe::deserialize_yaml(DeviceConfig& config) {
@@ -130,7 +130,7 @@ void DeviceConfigSerDe::deserialize_yaml(DeviceConfig& config) {
         log_error_ctx(error);
         throw config_file_error(config_file, error);
     }
-    LOG_D("YAML: {}", yaml_data);
+    LOG_T("YAML: {}", yaml_data);
 }
 
 void DeviceConfigSerDe::deserialize_toml(DeviceConfig& config) {
@@ -140,7 +140,7 @@ void DeviceConfigSerDe::deserialize_toml(DeviceConfig& config) {
         log_error_ctx(error);
         throw config_file_error(config_file, error);
     }
-    LOG_D("TOML: {}", toml_data);
+    LOG_T("TOML: {}", toml_data);
 }
 
 void DeviceConfigSerDe::log_error_ctx(glz::error_ctx& ec) {

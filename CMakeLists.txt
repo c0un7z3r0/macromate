@@ -1,10 +1,20 @@
-cmake_minimum_required(VERSION 3.11)
-project(Macromate CXX)
+cmake_minimum_required(VERSION 3.21)
+project(MacroMate LANGUAGES CXX)
 
 # Force C++23
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Keep executables separate from the component build directories.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+option(MACROMATE_BUILD_CLI "Build the command-line application" ON)
+option(MACROMATE_BUILD_TUI "Build the terminal interface" ON)
+option(MACROMATE_BUILD_TESTS "Build regression tests" ON)
+set(MACROMATE_COMPILE_DEFINITIONS "" CACHE STRING "Semicolon-separated preprocessor definitions for MacroMate targets")
+add_library(macromate-build-options INTERFACE)
+target_compile_definitions(macromate-build-options INTERFACE ${MACROMATE_COMPILE_DEFINITIONS})
 
 # Find the pkg-config tool to help locate hidapi
 find_package(PkgConfig REQUIRED)
@@ -39,101 +49,70 @@ CPMAddPackage(
         "QUILL_ENABLE_INSTALL OFF"
 )
 
-# FTXUI via CPM
-CPMAddPackage(
-    NAME ftxui
-    GITHUB_REPOSITORY ArthurSonzogni/FTXUI
-    VERSION 7.0.3
-    OPTIONS
-        "FTXUI_ENABLE_INSTALL OFF"
-)
+if(MACROMATE_BUILD_TUI)
+    # FTXUI via CPM
+    CPMAddPackage(
+        NAME ftxui
+        GITHUB_REPOSITORY ArthurSonzogni/FTXUI
+        VERSION 7.0.3
+        OPTIONS
+            "FTXUI_ENABLE_INSTALL OFF"
+    )
 
-# CLI11 via CPM
-CPMAddPackage(
-    NAME CLI11
-    GITHUB_REPOSITORY CLIUtils/CLI11
-    GIT_TAG v2.7.2
-)
+endif()
 
-# GoogleTest via CPM
-CPMAddPackage(
-    NAME googletest
-    GITHUB_REPOSITORY google/googletest
-    GIT_TAG v1.18.0
-    VERSION 1.18.0
-    OPTIONS "INSTALL_GTEST OFF" "gtest_force_shared_crt ON"
-)
+if(MACROMATE_BUILD_CLI OR MACROMATE_BUILD_TUI)
+    # CLI11 via CPM
+    CPMAddPackage(
+        NAME CLI11
+        GITHUB_REPOSITORY CLIUtils/CLI11
+        GIT_TAG v2.7.2
+    )
 
-# Core library containing all project logic (excluding main.cpp)
-add_library(macromate_lib STATIC)
+endif()
 
-target_sources(macromate_lib PRIVATE
-    src/device_config_serde.cpp
-    src/logger.cpp
-    cli_commands/src/read_device_command.cpp
-    cli_commands/src/write_device_command.cpp
-    cli_commands/src/led_mode_command.cpp
-    cli_commands/src/interactive_mode_command.cpp
-)
+if(MACROMATE_BUILD_TESTS)
+    # GoogleTest via CPM
+    CPMAddPackage(
+        NAME googletest
+        GITHUB_REPOSITORY google/googletest
+        GIT_TAG v1.18.0
+        VERSION 1.18.0
+        OPTIONS "INSTALL_GTEST OFF" "gtest_force_shared_crt ON"
+    )
 
-# PUBLIC ensures both macromate and macromate_tests inherit these headers and dependencies
-target_include_directories(macromate_lib PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/cli_commands/include
-)
+endif()
 
-target_link_libraries(macromate_lib PUBLIC
-    PkgConfig::HIDAPI
-    Threads::Threads
-    magic_enum::magic_enum
-    glaze::glaze
-    quill::quill
-    ftxui::screen
-    ftxui::component
-    ftxui::dom
-    CLI11::CLI11
-)
-
-# Main executable
-add_executable(macromate src/main.cpp)
-target_link_libraries(macromate PRIVATE macromate_lib)
-
-# Enable testing and define test executable
-enable_testing()
-
-add_executable(macromate_tests
-    tests/sample_test.cpp
-    tests/critical_regression_test.cpp
-    tests/config_serde_regression_test.cpp
-    tests/config_workflow_regression_test.cpp
-    tests/led_settings_regression_test.cpp
-    tests/led_component_regression_test.cpp
-    tests/read_command_regression_test.cpp
-    tests/protocol_wire_regression_test.cpp
-    tests/transport_regression_test.cpp
-    tests/device_model_regression_test.cpp
-)
-
-target_link_libraries(macromate_tests PRIVATE
-    macromate_lib
-    GTest::gtest_main
-)
-
-include(GoogleTest)
-gtest_discover_tests(macromate_tests)
+add_subdirectory(macromate-logging)
+add_subdirectory(macromate-lib)
+if(MACROMATE_BUILD_CLI)
+    add_subdirectory(macromate-cli)
+endif()
+if(MACROMATE_BUILD_TUI)
+    add_subdirectory(macromate-tui)
+endif()
+if(MACROMATE_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 
 # Collect third-party library licenses into a single notice file
-set(THIRD_PARTY_NOTICES_FILE "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES.txt")
+file(MAKE_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+set(THIRD_PARTY_NOTICES_FILE "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/THIRD_PARTY_NOTICES.txt")
 file(WRITE "${THIRD_PARTY_NOTICES_FILE}" "THIRD-PARTY SOFTWARE NOTICES AND INFORMATION\n")
 
 set(CPM_PACKAGES
     magic_enum
     glaze
     Quill
-    ftxui
-    CLI11
 )
 
+if(MACROMATE_BUILD_TUI)
+    list(APPEND CPM_PACKAGES ftxui)
+endif()
+if(MACROMATE_BUILD_CLI OR MACROMATE_BUILD_TUI)
+    list(APPEND CPM_PACKAGES CLI11)
+endif()
 foreach(pkg IN LISTS CPM_PACKAGES)
     # CPM stores the package source path in <name>_SOURCE_DIR (sometimes uppercase)
     string(TOUPPER "${pkg}" pkg_upper)
@@ -166,24 +145,3 @@ foreach(pkg IN LISTS CPM_PACKAGES)
     endif()
 endforeach()
 
-# Copy the notice file next to the executable after build
-add_custom_command(TARGET macromate POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${THIRD_PARTY_NOTICES_FILE}"
-        "$<TARGET_FILE_DIR:macromate>/THIRD_PARTY_NOTICES.txt"
-    COMMENT "Copying THIRD_PARTY_NOTICES.txt to output directory"
-)
-
-#include(GNUInstallDirs)
-
-# Install the main executable
-#install(TARGETS macromate
-#    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-#)
-
-# Install project documentation and licenses
-#install(FILES
-#    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
-#    "${THIRD_PARTY_NOTICES_FILE}"
-#    DESTINATION ${CMAKE_INSTALL_DOCDIR}
-#)
