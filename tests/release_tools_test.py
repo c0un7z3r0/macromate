@@ -202,6 +202,51 @@ pkgname = macromate
         source.write_bytes(source.read_bytes() + b"bad")
         check(False)
 
+    def test_native_install_commands_preserve_documentation(self):
+        # Capture package-manager arguments without installing anything
+        # on the test host. The Arch fixture also checks the temporary config.
+        tools = self.work / "native-tools"
+        tools.mkdir()
+        args_file = self.work / "manager-args"
+        config_file = self.work / "pacman-config"
+        package = put(self.work, "package with spaces")
+        capture = '#!/bin/sh\nprintf "%s\\n" "$@" > "$MOCK_ARGS"\n'
+        for name in ("apt-get", "dnf"):
+            put(tools, name, capture, executable=True)
+        put(tools, "pacman-conf", """#!/bin/sh
+cat <<'CONFIG'
+[options]
+Architecture = x86_64
+NoExtract = usr/share/doc/*
+  NoExtract = usr/share/man/*
+SigLevel = Required DatabaseOptional
+[core]
+Server = https://mirror.example.invalid/core/os/x86_64
+CONFIG
+""", executable=True)
+        put(tools, "pacman", capture + 'test "$1" = --config && cat "$2" > "$MOCK_CONFIG"\n', executable=True)
+        env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TMPDIR=str(self.work),
+                   MOCK_ARGS=str(args_file), MOCK_CONFIG=str(config_file))
+        script = self.repo / "scripts/install-native-package.sh"
+
+        def install(kind):
+            subprocess.run([script, kind, package], cwd=self.repo, env=env, check=True)
+            return args_file.read_text().splitlines()
+
+        deb = install("DEB")
+        self.assertIn("Dpkg::Options::=--path-include=/usr/share/doc/macromate/*", deb)
+        self.assertIn("Dpkg::Options::=--path-include=/usr/share/licenses/macromate/*", deb)
+        self.assertEqual(deb[-1], str(package))
+        self.assertEqual(install("RPM"), ["--setopt=tsflags=", "install", "-y", str(package)])
+        arch = install("ARCH")
+        self.assertEqual(arch[0], "--config")
+        self.assertEqual(arch[2:], ["-U", "--noconfirm", str(package)])
+        self.assertFalse(Path(arch[1]).exists())  # Temporary config cleaned up.
+        config = config_file.read_text()
+        self.assertNotIn("NoExtract", config)
+        self.assertIn("SigLevel = Required DatabaseOptional", config)
+        self.assertIn("Server = https://mirror.example.invalid/core/os/x86_64", config)
+
     def test_install_and_uninstall_checks(self):
         prefix = self.work / "prefix"
         for app in ("cli", "tui"):
@@ -211,6 +256,16 @@ pkgname = macromate
             put(prefix, f"share/doc/macromate/{file}")
         put(prefix, "share/macromate/udev/70-macromate.rules")
         self.script("check-install.sh", prefix, "1.2.3", "full", "OFF", "OFF")
+        # A stripped container can successfully install the binaries but
+        # omit documentation. This must remain a failure with a useful error.
+        readme = prefix / "share/doc/macromate/README.md"
+        readme.unlink()
+        result = subprocess.run(
+            [self.repo / "scripts/check-install.sh", prefix, "1.2.3", "full", "OFF", "OFF"],
+            capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"missing or empty file: {readme}", result.stderr)
+        put(prefix, "share/doc/macromate/README.md")
         library = put(prefix, "lib/x86_64-linux-gnu/libmacromate.a")
         self.script("check-install.sh", prefix, "1.2.3", "full", "OFF", "OFF", ok=False)
         library.unlink()

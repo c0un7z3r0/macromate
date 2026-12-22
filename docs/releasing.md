@@ -8,11 +8,12 @@ Semantic Versioning version and an annotated Git tag of the form `vX.Y.Z`.
 ## Continuous integration
 
 The CI workflow runs on branch pushes, pull requests, manual runs and as a
-reusable release gate. It builds with GCC and Clang in Debug and Release,
-checks the independent CLI and TUI build profiles, runs CTest for full
-builds, and validates staged installations. A separate Clang Debug build
-uses AddressSanitizer and UndefinedBehaviorSanitizer. One full build produces
-Doxygen HTML and another job tests the release scripts.
+reusable release gate. It builds the full CLI/TUI/test profile with GCC
+and Clang in Release, runs CTest and validates staged installations.
+A separate Clang Debug build uses AddressSanitizer and
+UndefinedBehaviorSanitizer. The GCC Release build produces Doxygen HTML
+and another job tests the release scripts. Independent CLI/TUI and
+ordinary Debug builds remain available locally but are not duplicated in CI.
 
 The build and install checks do not require a physical macropad. Hardware
 validation is still a separate manual release check.
@@ -33,6 +34,13 @@ are not a guarantee of compatibility with older distributions. Each
 binary format is built once. The native package managers resolve runtime
 dependencies and install the udev rule. The portable tarball needs the
 HIDAPI hidraw runtime and a compatible C++ runtime.
+
+Minimal container images may intentionally omit installed documentation.
+The native verification job overrides those exclusions for the test
+installation (dpkg path includes, DNF transaction flags, and a temporary
+pacman configuration without NoExtract filters). It verifies all
+expected files and both applications, then removes the package. This
+does not change user package-manager configuration or package contents.
 
 Release assets for 1.0.0:
 

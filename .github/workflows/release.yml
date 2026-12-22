@@ -227,18 +227,15 @@ jobs:
         with:
           name: ${{ matrix.format == 'ARCH' && 'release-arch' || format('release-bin-{0}-{1}', matrix.format, matrix.target) }}
           path: dist/verify
-      - name: Install using the distribution package manager
+      - name: Install native package or extract portable archive
         env:
           FORMAT: ${{ matrix.format }}
-          TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.source.outputs.version }}
         run: |
           set -euo pipefail
           file="$PWD/dist/verify/$(scripts/package-name.sh "$FORMAT" "$VERSION")"
           case "$FORMAT" in
-            DEB) apt-get install -y "$file" ;;
-            RPM) dnf install -y "$file" ;;
-            ARCH) pacman -U --noconfirm "$file" ;;
+            DEB|RPM|ARCH) scripts/install-native-package.sh "$FORMAT" "$file" ;;
             TGZ)
               apt-get install -y --no-install-recommends libhidapi-hidraw0 libstdc++6 libgcc-s1
               mkdir -p dist/extracted
@@ -246,18 +243,31 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
+      - name: Verify installed applications, documentation and udev rules
+        env:
+          FORMAT: ${{ matrix.format }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          set -euo pipefail
           if [[ "$FORMAT" == TGZ ]]; then
             scripts/check-install.sh "$PWD/dist/extracted/macromate-$VERSION-linux-x86_64" "$VERSION" full OFF OFF
-            rm -rf dist/extracted
           else
             scripts/check-install.sh /usr "$VERSION" full OFF ON
-            case "$FORMAT" in
-              DEB) apt-get remove -y macromate ;;
-              RPM) dnf remove -y macromate ;;
-              ARCH) pacman -R --noconfirm macromate ;;
-            esac
-            scripts/check-uninstall.sh /usr
           fi
+      - name: Remove package and verify cleanup
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: |
+          set -euo pipefail
+          case "$FORMAT" in
+            DEB) apt-get remove -y macromate ;;
+            RPM) dnf remove -y macromate ;;
+            ARCH) pacman -R --noconfirm macromate ;;
+            TGZ) rm -rf dist/extracted; exit 0 ;;
+            *) exit 1 ;;
+          esac
+          scripts/check-uninstall.sh /usr
+          echo "Native package removal verified"
 
   collect:
     needs: [source, ci, package, arch, verify]

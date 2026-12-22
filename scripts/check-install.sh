@@ -2,6 +2,17 @@
 # Check an installed or extracted package without touching USB hardware.
 set -euo pipefail
 
+fail() {
+    printf 'Install check failed: %s\n' "$*" >&2
+    exit 1
+}
+require_file() {
+    [[ -f "$1" && -s "$1" ]] || fail "missing or empty file: $1"
+}
+require_absent() {
+    [[ ! -e "$1" && ! -L "$1" ]] || fail "unexpected path: $1"
+}
+
 if [[ $# != 5 ]]; then
     echo "Usage: $0 PREFIX VERSION full|cli|tui DOCS:ON|OFF NATIVE_RULES:ON|OFF" >&2
     exit 2
@@ -11,53 +22,59 @@ version="$2"
 profile="$3"
 docs="$4"
 native="$5"
-case "$profile" in full|cli|tui) ;; *) echo "Invalid profile" >&2; exit 2;; esac
+case "$profile" in full|cli|tui) ;; *) fail "invalid profile: $profile";; esac
 for option in "$docs" "$native"; do
-    [[ "$option" == ON || "$option" == OFF ]] || exit 2
+    [[ "$option" == ON || "$option" == OFF ]] || fail "invalid option: $option"
 done
+
+printf 'Checking MacroMate %s (%s) at %s\n' "$version" "$profile" "$prefix"
 # CPack portable archives use bin/ and share/ under their top-level directory.
 for app in cli tui; do
     program="$prefix/bin/macromate-$app"
     if [[ "$profile" == full || "$profile" == "$app" ]]; then
-        test -x "$program"
-        test "$("$program" --version)" = "MacroMate $version"
-        "$program" --help >/dev/null
+        [[ -f "$program" && -x "$program" ]] || fail "missing or non-executable program: $program"
+        if ! reported="$("$program" --version)"; then
+            fail "$program --version failed"
+        fi
+        [[ "$reported" == "MacroMate $version" ]] ||
+            fail "$program reported '$reported', expected 'MacroMate $version'"
+        "$program" --help >/dev/null || fail "$program --help failed"
     else
-        test ! -e "$program"
+        require_absent "$program"
     fi
 done
+
 doc="$prefix/share/doc/macromate"
 for file in README.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.txt docs/config-bindings.md docs/releasing.md; do
-    test -s "$doc/$file"
+    require_file "$doc/$file"
 done
-test -s "$prefix/share/macromate/udev/70-macromate.rules"
+data_rule="$prefix/share/macromate/udev/70-macromate.rules"
+native_rule="$prefix/lib/udev/rules.d/70-macromate.rules"
+require_file "$data_rule"
 if [[ "$docs" == ON ]]; then
-    test -s "$doc/api/index.html"
+    require_file "$doc/api/index.html"
 else
-    test ! -e "$doc/api"
+    require_absent "$doc/api"
 fi
 if [[ "$native" == ON ]]; then
-    test -s "$prefix/lib/udev/rules.d/70-macromate.rules"
-    cmp "$prefix/share/macromate/udev/70-macromate.rules" "$prefix/lib/udev/rules.d/70-macromate.rules"
-    test -s "$prefix/share/licenses/macromate/LICENSE"
-    test -s "$doc/copyright"
+    require_file "$native_rule"
+    cmp "$data_rule" "$native_rule" || fail "udev rule differs from packaged rule: $native_rule"
+    require_file "$prefix/share/licenses/macromate/LICENSE"
+    require_file "$doc/copyright"
 else
-    test ! -e "$prefix/lib/udev/rules.d/70-macromate.rules"
+    require_absent "$native_rule"
 fi
 # Internal libraries, tests and development files must not ship.
 # The installation prefix can be a live /usr with unrelated system files.
 for path in "$prefix"/lib/libmacromate* "$prefix"/lib64/libmacromate* \
     "$prefix"/include/macromate* "$prefix"/bin/macromate_*_tests; do
-    test ! -e "$path"
+    require_absent "$path"
 done
 if [[ "$prefix" != /usr ]]; then
     # In a private staged/extracted prefix no unrelated development files
     # should exist, including multiarch library directories.
     forbidden="$(find "$prefix" -type f \( -name '*.a' -o -name '*.hpp' -o -name '*.h' \
         -o -name 'macromate_*_tests' -o -name '*.debug' \) -print -quit)"
-    if [[ -n "$forbidden" ]]; then
-        echo "Unexpected development/test file: $forbidden" >&2
-        exit 1
-    fi
+    [[ -z "$forbidden" ]] || fail "unexpected development/test file: $forbidden"
 fi
 printf 'Verified MacroMate %s (%s) at %s\n' "$version" "$profile" "$prefix"

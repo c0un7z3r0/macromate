@@ -23,15 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: gcc-debug, compiler: g++, config: Debug, profile: full, docs: "OFF", sanitizers: "OFF"}
-          - {id: gcc-release, compiler: g++, config: Release, profile: full, docs: "ON", sanitizers: "OFF"}
-          - {id: gcc-cli, compiler: g++, config: Release, profile: cli, docs: "OFF", sanitizers: "OFF"}
-          - {id: gcc-tui, compiler: g++, config: Release, profile: tui, docs: "OFF", sanitizers: "OFF"}
-          - {id: clang-debug, compiler: clang++, config: Debug, profile: full, docs: "OFF", sanitizers: "OFF"}
-          - {id: clang-release, compiler: clang++, config: Release, profile: full, docs: "OFF", sanitizers: "OFF"}
-          - {id: clang-cli, compiler: clang++, config: Release, profile: cli, docs: "OFF", sanitizers: "OFF"}
-          - {id: clang-tui, compiler: clang++, config: Release, profile: tui, docs: "OFF", sanitizers: "OFF"}
-          - {id: clang-asan-ubsan, compiler: clang++, config: Debug, profile: full, docs: "OFF", sanitizers: "ON"}
+          - {id: gcc-release, compiler: g++, config: Release, docs: "ON", sanitizers: "OFF"}
+          - {id: clang-release, compiler: clang++, config: Release, docs: "OFF", sanitizers: "OFF"}
+          - {id: clang-asan-ubsan, compiler: clang++, config: Debug, docs: "OFF", sanitizers: "ON"}
     env:
       DEBIAN_FRONTEND: noninteractive
       MACROMATE_BUILD_JOBS: "2"
@@ -64,12 +58,11 @@ jobs:
         env:
           COMPILER: ${{ matrix.compiler }}
           CONFIG: ${{ matrix.config }}
-          PROFILE: ${{ matrix.profile }}
         run: |
           "$COMPILER" --version
-          scripts/build.sh build/ci "$CONFIG" "$PROFILE" "$COMPILER"
+          scripts/build.sh build/ci "$CONFIG" full "$COMPILER"
       - name: Upload CTest logs on failure
-        if: failure() && matrix.profile == 'full'
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ctest-${{ matrix.id }}
