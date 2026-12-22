@@ -85,9 +85,9 @@ class DeviceConfigSerDe {
         void deserialize_device_config(DeviceConfig& config);
 
     private:
-        void serialize_json(const DeviceConfig& config);
-        void serialize_yaml(const DeviceConfig& config);
-        void serialize_toml(const DeviceConfig& config);
+        void serialize_json(const DeviceConfig& config, const std::string& output_path);
+        void serialize_yaml(const DeviceConfig& config, const std::string& output_path);
+        void serialize_toml(const DeviceConfig& config, const std::string& output_path);
         void deserialize_json(DeviceConfig& config);
         void deserialize_yaml(DeviceConfig& config);
         void deserialize_toml(DeviceConfig& config);

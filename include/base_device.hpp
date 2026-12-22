@@ -17,6 +17,7 @@
 #include "device_structs.hpp"
 #include "device_transport.hpp"
 #include "logger.hpp"
+#include "operation_progress.hpp"
 
 // Операции завершаются исключением при ошибке; частичный результат
 // чтения не возвращается вызывающему коду.
@@ -26,9 +27,9 @@ public:
 
     virtual const DeviceCapabilities& capabilities() const noexcept = 0;
 
-    virtual DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers) = 0;
-    virtual void program_led(uint8_t layer, LedMode mode, LedColor color) = 0;
-    virtual void program_keys(KeyConfigLayers& config_keys) = 0;
+    virtual DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers, const ProgressCallback& progress = {}) = 0;
+    virtual void program_led(uint8_t layer, LedMode mode, LedColor color, const ProgressCallback& progress = {}) = 0;
+    virtual void program_keys(KeyConfigLayers& config_keys, const ProgressCallback& progress = {}) = 0;
 };
 
 template <typename Protocol, typename TransportType = Transport>
@@ -49,7 +50,7 @@ public:
         return Protocol::capabilities;
     }
 
-    DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers) override {
+    DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers, const ProgressCallback& progress = {}) override {
         if (!capabilities().read_config) {
             throw std::runtime_error("Чтение конфигурации не поддерживается устройством.");
         }
@@ -59,6 +60,7 @@ public:
         require_connected();
         DeviceConfig config{};
         LOG_I("Чтение информации об устройстве {}.", transport.info());
+        report_progress(progress, "Определение раскладки");
         fetch_device_type(config.device_type);
         const auto layout = DeviceLayout::from_device_type(config.device_type);
         if (!layout.assignment_count()) {
@@ -67,26 +69,32 @@ public:
 
         // Таймаут любого запрошенного слоя — ошибка, а не доказательство
         // отсутствия слоя. Частично прочитанный конфиг не возвращается.
+        report_progress(progress, "Чтение слоёв", 0, requested_layers);
         for (size_t layer = 1; layer <= requested_layers; ++layer) {
             fetch_device_layer(static_cast<uint8_t>(layer), config, layout);
+            report_progress(progress, "Чтение слоёв", layer, requested_layers);
         }
         config.num_layers = static_cast<int>(config.layers.size());
         LOG_I("Информация об устройстве {} прочитана.", transport.info());
         return config;
     }
 
-    void program_led(uint8_t layer, LedMode mode, LedColor color) override {
+    void program_led(uint8_t layer, LedMode mode, LedColor color, const ProgressCallback& progress = {}) override {
         if (!capabilities().led) {
             throw std::runtime_error("Управление подсветкой не поддерживается устройством.");
         }
         require_connected();
         validate_layer(layer);
-        send_optional(Protocol::make_start_led_packet(layer));
-        send_packet(Protocol::make_set_led_packet(layer, mode, color));
-        send_packet(Protocol::make_end_led_packet());
+        std::vector<DevicePacket> packets;
+        if (auto start = Protocol::make_start_led_packet(layer)) {
+            packets.push_back(*start);
+        }
+        packets.push_back(Protocol::make_set_led_packet(layer, mode, color));
+        packets.push_back(Protocol::make_end_led_packet());
+        send_packets(packets, "Программирование подсветки", progress);
     }
 
-    void program_keys(KeyConfigLayers& config_layers) override {
+    void program_keys(KeyConfigLayers& config_layers, const ProgressCallback& progress = {}) override {
         if (!capabilities().write_config) {
             throw std::runtime_error("Запись конфигурации не поддерживается устройством.");
         }
@@ -97,6 +105,7 @@ public:
 
         // Все пакеты (включая команды завершения) формируются до первой
         // HID-записи. Некорректный макрос не приведёт к частичной записи.
+        report_progress(progress, "Проверка назначений");
         std::vector<DevicePacket> packets;
         bool has_bindings = false;
         for (size_t idx = 0; idx < config_layers.size(); ++idx) {
@@ -110,7 +119,13 @@ public:
                 packets.push_back(*start);
             }
             for (auto& key : keys) {
-                auto commands = Protocol::make_key_bind_packet(key, layer);
+                std::vector<DevicePacket> commands;
+                try {
+                    commands = Protocol::make_key_bind_packet(key, layer);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error("Слой " + std::to_string(layer) +
+                        ", клавиша " + std::to_string(key.key_id) + ": " + e.what());
+                }
                 if (commands.empty()) {
                     throw std::runtime_error("Не удалось сформировать пакет назначения клавиши.");
                 }
@@ -123,12 +138,25 @@ public:
         if (!has_bindings) {
             throw std::runtime_error("Нет назначений для программирования.");
         }
-        for (const auto& packet : packets) {
-            send_packet(packet);
-        }
+        send_packets(packets, "Запись HID-пакетов", progress);
     }
 
 private:
+    void send_packets(const std::vector<DevicePacket>& packets, std::string_view stage,
+                      const ProgressCallback& progress) {
+        report_progress(progress, stage, 0, packets.size());
+        for (size_t i = 0; i < packets.size(); ++i) {
+            try {
+                send_packet(packets[i]);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("Запись пакета " + std::to_string(i + 1) +
+                    " из " + std::to_string(packets.size()) +
+                    " не завершена; устройство могло быть частично изменено: " + e.what());
+            }
+            report_progress(progress, stage, i + 1, packets.size());
+        }
+    }
+
     static const DeviceInfo& checked_device(const DeviceInfo& info) {
         if (info.vendor_id != Protocol::descriptor.vendor_id ||
             info.product_id != Protocol::descriptor.product_id) {
@@ -229,7 +257,9 @@ private:
             if (slot.has_value()) {
                 throw std::runtime_error("Повторное назначение клавиши в HID-ответе.");
             }
-            slot = std::move(mapping.value);
+            slot = mapping.value.empty()
+                ? std::string(clear_binding_token)
+                : std::move(mapping.value);
             ++received_keys;
         }
         // The loop exits only after receiving every unique expected ID.

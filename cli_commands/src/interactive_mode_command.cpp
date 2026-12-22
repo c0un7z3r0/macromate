@@ -13,6 +13,8 @@
 #include "device_registry.hpp"
 #include "logger.hpp"
 #include "devices.hpp"
+#include "background_operation.hpp"
+#include "shared_functions.hpp"
 
 static bool should_show_log(quill::LogLevel level, int filter_index) {
     if (filter_index == 1) { // Информационные сообщения и выше
@@ -113,26 +115,42 @@ static int interactive_interface(bool fullscreen = false) {
     };
     std::vector<std::string> mode_options = all_mode_options;
 
+    struct UiJobResult {
+        OperationResult operation;
+        std::optional<std::map<DeviceInfo, std::string>> devices;
+    };
+
+    // Declared after screen: the worker is joined before the screen is destroyed.
+    BackgroundOperation<UiJobResult> job;
+    auto start_job = [&](auto work) {
+        try {
+            job.start(std::move(work), [&screen] { screen.PostEvent(Event::Custom); });
+        } catch (const std::exception& e) {
+            status_message = std::string("Не удалось запустить операцию: ") + e.what();
+            LOG_E("{}", status_message);
+        }
+    };
+    auto visible_status = [&] {
+        if (!job.running()) return status_message;
+        const auto progress = job.progress();
+        return progress.stage + (progress.total
+            ? " " + std::to_string(progress.completed) + "/" + std::to_string(progress.total)
+            : "");
+    };
+
     // --- ЭКРАН 1: ГЛАВНОЕ МЕНЮ ---
     auto btn_choose_dev = Button("Выбрать устройство", [&] {
         status_message = "Пользователь нажал кнопку «Выбрать устройство».";
         LOG_D("Пользователь нажал кнопку «Выбрать устройство».");
-        std::map<DeviceInfo, std::string> devices;
-        try {
-            devices = DeviceFactory::enumerate_devices();
-        } catch (const std::exception& e) {
-            LOG_E("Ошибка поиска устройств: {}", e.what());
-            status_message = "Не удалось получить список устройств. См. логи.";
-            return;
-        }
-        device_infos.clear();
-        device_names.clear();
-        device_selected = 0;
-        for (const auto& [key, value] : devices) {
-            device_infos.push_back(key);   // Для логики
-            device_names.push_back(value); // Для отображения в FTXUI
-        }
-        active_tab = 1;
+        start_job([](const ProgressCallback& progress) {
+            report_progress(progress, "Поиск устройств");
+            std::map<DeviceInfo, std::string> devices;
+            auto result = run_device_operation("Ошибка поиска устройств", "Поиск завершён.", [&] {
+                devices = DeviceFactory::enumerate_devices();
+            });
+            if (result.ok && devices.empty()) result.message = "Поддерживаемые устройства не найдены.";
+            return UiJobResult{result, result.ok ? std::optional{std::move(devices)} : std::nullopt};
+        });
     });
     auto btn_file = Button("Выбрать файл конфига", [&] {
         active_tab = 2;
@@ -147,11 +165,11 @@ static int interactive_interface(bool fullscreen = false) {
             return;
         }
         if (selected_device && !selected_file_path.empty()) {
-            status_message = read_device_config(selected_device->vendor_id, selected_device->product_id,
-                selected_file_path, selected_device->path, selected_device->serial_number,
-                static_cast<size_t>(read_layer_index + 1)) == 0
-                ? "Конфигурация прочитана."
-                : "Ошибка чтения конфигурации. См. логи.";
+            start_job([device = *selected_device, file = selected_file_path,
+                       layers = static_cast<size_t>(read_layer_index + 1)](const ProgressCallback& progress) {
+                return UiJobResult{read_device_config_result(device.vendor_id, device.product_id,
+                    file, device.path, device.serial_number, layers, progress), std::nullopt};
+            });
         } else {
             if (!selected_device) {
                 LOG_W("Устройство не выбрано!");
@@ -170,10 +188,10 @@ static int interactive_interface(bool fullscreen = false) {
             return;
         }
         if (selected_device && !selected_file_path.empty()) {
-            status_message = write_device_config(selected_device->vendor_id, selected_device->product_id,
-                selected_file_path, selected_device->path, selected_device->serial_number) == 0
-                ? "Конфигурация записана."
-                : "Ошибка записи конфигурации. См. логи.";
+            start_job([device = *selected_device, file = selected_file_path](const ProgressCallback& progress) {
+                return UiJobResult{write_device_config_result(device.vendor_id, device.product_id,
+                    file, device.path, device.serial_number, progress), std::nullopt};
+            });
         } else {
             if (!selected_device) {
                 LOG_W("Устройство не выбрано!");
@@ -200,38 +218,26 @@ static int interactive_interface(bool fullscreen = false) {
             status_message = "Управление подсветкой не поддерживается этим устройством.";
             return;
         }
-        int layer_num = 0;
-        bool ok = true;
         if (!selected_device) {
-            LOG_W("Устройство не выбрано!");
             status_message = "Выберите устройство!";
-            ok = false;
+            LOG_W("{}", status_message);
+            return;
         }
         try {
-            size_t parsed = 0;
-            layer_num = std::stoi(layer, &parsed);
             const auto max_layers = selected_descriptor
                 ? selected_descriptor->capabilities.max_layers : default_read_layers;
-            if (parsed != layer.size() || layer_num < 1 ||
-                static_cast<size_t>(layer_num) > max_layers) {
-                throw std::runtime_error("Недопустимый номер слоя.");
-            }
-        } catch(...) {
-            LOG_E("Проверьте ввод номера слоя.");
-            status_message = "Некорректный номер слоя.";
-            ok = false;
-        }
-        auto color = magic_enum::enum_cast<LedColor>(selected_color);
-        auto mode = magic_enum::enum_cast<LedMode>(selected_mode);
-        if (!color.has_value() || !mode.has_value()) {
-            ok = false;
-        }
-        if (ok) {
-            status_message = program_led(selected_device->vendor_id, selected_device->product_id,
-                static_cast<uint8_t>(layer_num), mode.value(), color.value(),
-                selected_device->path, selected_device->serial_number) == 0
-                ? "Подсветка запрограммирована."
-                : "Ошибка программирования подсветки. См. логи.";
+            const auto layer_num = parse_layer_number(layer, max_layers);
+            const auto color = magic_enum::enum_cast<LedColor>(selected_color);
+            const auto mode = magic_enum::enum_cast<LedMode>(selected_mode);
+            if (!color || !mode) throw std::runtime_error("Некорректный режим или цвет подсветки.");
+            start_job([device = *selected_device, layer_num, mode = *mode, color = *color]
+                      (const ProgressCallback& progress) {
+                return UiJobResult{program_led_result(device.vendor_id, device.product_id,
+                    layer_num, mode, color, device.path, device.serial_number, progress), std::nullopt};
+            });
+        } catch (const std::exception& e) {
+            status_message = e.what();
+            LOG_E("{}", status_message);
         }
     });
     auto btn_logs = Button("Логи", [&] {
@@ -294,7 +300,7 @@ static int interactive_interface(bool fullscreen = false) {
             }) | center,
             filler(),
             separator(),
-            text(status_message) | color(Color::Green) | center,
+            paragraph(visible_status()) | color(Color::Green) | center,
         }) | border;
     });
 
@@ -365,7 +371,7 @@ static int interactive_interface(bool fullscreen = false) {
             filler(),
             btn_back_devices->Render() | center,
             separator(),
-            text(status_message) | color(Color::Green) | center,
+            paragraph(visible_status()) | color(Color::Green) | center,
         }) | border;
     });
 
@@ -545,7 +551,7 @@ static int interactive_interface(bool fullscreen = false) {
             filler(),
             btn_back_settings->Render() | center,
             separator(),
-            text(status_message) | color(Color::Green) | center,
+            paragraph(visible_status()) | color(Color::Green) | center,
         }) | border;
     });
 
@@ -702,7 +708,7 @@ static int interactive_interface(bool fullscreen = false) {
             separator(),
             btn_back_logs->Render() | center,
             separator(),
-            text(status_message) | color(Color::Green) | center,
+            paragraph(visible_status()) | color(Color::Green) | center,
         }) | border;
     });
 
@@ -714,7 +720,31 @@ static int interactive_interface(bool fullscreen = false) {
     );
 
     // Запуск приложения
-    screen.Loop(main_tabs);
+    auto guarded_tabs = CatchEvent(main_tabs, [&](Event event) {
+        if (!job.running()) return false;
+        try {
+            if (auto result = job.take_ready()) {
+                status_message = result->operation.message;
+                if (result->devices) {
+                    device_infos.clear();
+                    device_names.clear();
+                    device_selected = 0;
+                    for (const auto& [info, name] : *result->devices) {
+                        device_infos.push_back(info);
+                        device_names.push_back(name);
+                    }
+                    active_tab = 1;
+                }
+            }
+        } catch (const std::exception& e) {
+            status_message = std::string("Ошибка фоновой операции: ") + e.what();
+            LOG_E("{}", status_message);
+        }
+        // Never allow another action (or changing the target) during a HID operation.
+        // Custom events trigger a redraw; no interactive control handles them.
+        return true;
+    });
+    screen.Loop(guarded_tabs);
 
     LOG_D("Приложение завершило работу.");
     return 0;
@@ -753,7 +783,5 @@ int InteractiveModeCommand::execute()
 
     // Реальная логика status...
 
-    interactive_interface(fullscreen_);
-
-    return 0;
+    return interactive_interface(fullscreen_);
 }

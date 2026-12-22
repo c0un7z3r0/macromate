@@ -80,6 +80,7 @@ std::vector<uint8_t> key_reply(uint8_t layer = 1, uint8_t key = 1) {
 
 DeviceConfig config_with_buttons(size_t count, const std::string& value) {
     DeviceConfig config{};
+    config.device_type.num_keys = static_cast<int>(count);
     config.num_layers = 1;
     config.layers.resize(1);
     config.layers[0].buttons.values.assign(count, value);
@@ -170,10 +171,12 @@ TEST(CriticalCounters, RejectsOversizedButtonAndKnobCounts) {
     auto buttons = config_with_buttons(256, "A");
     EXPECT_THROW(parser.parse_config(buttons), std::runtime_error);
     auto knobs = config_with_buttons(253, "");
-    knobs.layers[0].knobs.resize(1); // Total of 256 assignments.
+    knobs.layers[0].knobs.resize(1);
+    knobs.device_type.num_encoders = 1; // Total of 256 assignments.
     EXPECT_THROW(parser.parse_config(knobs), std::runtime_error);
     auto too_many_knobs = config_with_buttons(0, "");
     too_many_knobs.layers[0].knobs.resize(256);
+    too_many_knobs.device_type.num_encoders = 256;
     EXPECT_THROW(parser.parse_config(too_many_knobs), std::runtime_error);
 }
 
@@ -863,4 +866,48 @@ TEST(DeviceCapabilitiesRegression, DisabledOperationsDoNotSendHid) {
     EXPECT_THROW(device.program_keys(keys), std::runtime_error);
     EXPECT_THROW(device.program_led(1, LedMode::Off, LedColor::White), std::runtime_error);
     EXPECT_TRUE(exchange.sent.empty());
+}
+
+TEST(ClearBinding, FullBackupMarksExplicitlyEmptyAssignment) {
+    HidExchange exchange;
+    exchange.replies.push_back({0x03, 0xfb, 1, 0});
+    auto empty = key_reply();
+    empty[12] = 0;
+    exchange.replies.push_back(empty);
+    exchange.replies.emplace_back(); // end of layer
+    Fake8840 device(std::in_place, exchange);
+    const auto config = device.fetch_device_config(1);
+    ASSERT_EQ(config.layers.size(), 1);
+    ASSERT_EQ(config.layers[0].buttons.values.size(), 1);
+    EXPECT_EQ(config.layers[0].buttons.values[0], clear_binding_token);
+}
+
+TEST(ConfigDiagnostics, PacketFailureReportsPartialWrite) {
+    HidExchange exchange;
+    exchange.fail_on_send = 2;
+    Fake8890 device(std::in_place, exchange);
+    KeyConfigLayers layers{{keyboard_macro(1)}};
+    std::string error;
+    try {
+        device.program_keys(layers);
+    } catch (const std::runtime_error& e) {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("2 из"), std::string::npos);
+    EXPECT_NE(error.find("частично"), std::string::npos);
+    EXPECT_EQ(exchange.sent.size(), 2);
+}
+
+TEST(ProgressReporting, NotifierFailureDoesNotInterruptWrite) {
+    HidExchange exchange;
+    Fake8840 device(std::in_place, exchange);
+    KeyConfigLayers layers{{keyboard_macro(1)}};
+    std::vector<OperationProgress> seen;
+    device.program_keys(layers, [&](OperationProgress progress) {
+        seen.push_back(std::move(progress));
+        throw std::runtime_error("simulated redraw failure");
+    });
+    ASSERT_TRUE(!seen.empty());
+    EXPECT_EQ(seen.back().completed, exchange.sent.size());
+    EXPECT_EQ(seen.back().total, exchange.sent.size());
 }

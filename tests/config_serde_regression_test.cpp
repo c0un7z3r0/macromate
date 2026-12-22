@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 #include "devices.hpp"
@@ -55,7 +56,8 @@ TEST_F(SerDeRegression, MalformedNestedButtonsArrayIsAnError) {
 }
 
 TEST_F(SerDeRegression, UnwritableFileIsAnError) {
-    DeviceConfig config{};
+    DeviceConfig config{.device_type = {1, 0}, .num_layers = 1,
+                        .layers = {{.buttons = {.values = {"A"}}}}};
     DeviceConfigSerDe serde((directory / "absent-parent" / "config.json").string());
     EXPECT_THROW(serde.serialize_device_config(config), std::runtime_error);
 }
@@ -79,4 +81,37 @@ TEST_F(SerDeRegression, JsonRoundTripPreservesExistingButtonsFormat) {
     ASSERT_NO_THROW(serde.deserialize_device_config(decoded));
     ASSERT_EQ(decoded.layers.size(), 1);
     EXPECT_EQ(decoded.layers[0].buttons.values, config.layers[0].buttons.values);
+}
+
+TEST_F(SerDeRegression, InvalidShapeDoesNotReplaceCallerOrExistingFile) {
+    const auto path = directory / "config.json";
+    const std::string bad = R"({"device_type":{"num_keys":2,"num_encoders":0},"num_layers":1,"layers":[{"buttons":"[\"A\"]","knobs":[]}]})";
+    std::ofstream(path) << bad;
+    DeviceConfig config{};
+    config.num_layers = 42;
+    DeviceConfigSerDe serde(path.string());
+    EXPECT_THROW(serde.deserialize_device_config(config), std::runtime_error);
+    EXPECT_EQ(config.num_layers, 42);
+    EXPECT_THROW(serde.serialize_device_config(config), std::runtime_error);
+    std::ifstream input(path);
+    const std::string actual{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    EXPECT_EQ(actual, bad);
+}
+
+TEST_F(SerDeRegression, ExplicitClearAndSkipRoundTripAcrossFormats) {
+    DeviceConfig config{.device_type = {2, 1}, .num_layers = 1,
+        .layers = {{.buttons = {.values = {"{clear}", ""}}, .knobs = {{"", "A", "{clear}"}}}}};
+    for (const auto* extension : {".json", ".yaml", ".toml"}) {
+        auto path = (directory / (std::string("config") + extension)).string();
+        DeviceConfigSerDe serde(path);
+        ASSERT_NO_THROW(serde.serialize_device_config(config));
+        DeviceConfig decoded{};
+        ASSERT_NO_THROW(serde.deserialize_device_config(decoded));
+        ASSERT_EQ(decoded.layers.size(), 1);
+        EXPECT_EQ(decoded.layers.front().buttons.values, config.layers.front().buttons.values);
+        ASSERT_EQ(decoded.layers.front().knobs.size(), 1);
+        EXPECT_EQ(decoded.layers.front().knobs[0].ccw, "");
+        EXPECT_EQ(decoded.layers.front().knobs[0].press, "A");
+        EXPECT_EQ(decoded.layers.front().knobs[0].cw, "{clear}");
+    }
 }

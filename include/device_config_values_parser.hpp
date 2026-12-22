@@ -14,6 +14,7 @@
 
 #include "device_config_structs.hpp"
 #include "device_layout.hpp"
+#include "device_config_validation.hpp"
 #include "device_registry.hpp"
 #include "device_structs.hpp"
 #include "logger.hpp"
@@ -168,17 +169,17 @@ public:
         return instance;
     }
 
-    KeyConfigLayers parse_config(DeviceConfig& device_config) {
-        if (device_config.layers.empty() ||
-            device_config.layers.size() > std::numeric_limits<uint8_t>::max()) {
-            throw std::runtime_error("Недопустимое количество слоёв конфигурации.");
-        }
+    KeyConfigLayers parse_config(const DeviceConfig& device_config) {
+        const auto layout = validate_config_shape(device_config);
         KeyConfigLayers result;
         result.reserve(device_config.layers.size());
-        for (auto& layer : device_config.layers) {
-            KeyConfigLayer result_layer;
-            parse_config_layer(layer, result_layer);
-            result.emplace_back(result_layer);
+        for (size_t i = 0; i < device_config.layers.size(); ++i) {
+            try {
+                auto& result_layer = result.emplace_back();
+                parse_config_layer(device_config.layers[i], layout, result_layer);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("Слой " + std::to_string(i + 1) + ": " + e.what());
+            }
         }
         return result;
     }
@@ -192,91 +193,82 @@ private:
     DeviceConfigValuesParser(const DeviceConfigValuesParser&) = delete;
     DeviceConfigValuesParser& operator=(const DeviceConfigValuesParser&) = delete;
 
-    // Разделяем клавиши по символу '+'
-    std::vector<std::string> split_click_buttons_by_plus(const std::string& sub_string) {
-        std::stringstream ss(sub_string);
-        std::string token;
-        std::vector<std::string> tokens;
-    
-        while (std::getline(ss, token, '+')) {
-            // Пропускаем пустые токены
-            if (!token.empty()) {
-                tokens.push_back(token);
+    static uint8_t parse_mouse_buttons(const std::string& value) {
+        uint8_t result = 0;
+        size_t begin = 0;
+        while (true) {
+            const size_t end = value.find('+', begin);
+            const auto part = value.substr(begin, end - begin);
+            if (part.empty()) {
+                throw std::runtime_error("Пустая кнопка мыши в комбинации.");
             }
+            const auto code = get_enum_as_uint_from_string<MouseClickCode>(part);
+            if (code == ~0UL || code == 0 || (code & ~0x07UL)) {
+                throw std::runtime_error("Неизвестная кнопка мыши: " + part);
+            }
+            if (result & code) {
+                throw std::runtime_error("Повтор кнопки мыши: " + part);
+            }
+            result |= static_cast<uint8_t>(code);
+            if (end == std::string::npos) break;
+            begin = end + 1;
         }
-    
-        return tokens;
+        return result;
     }
 
-    // Классификация сабтокена
+    static int parse_mouse_coordinate(const std::string& input) {
+        int value{};
+        const auto [end, ec] = std::from_chars(input.data(), input.data() + input.size(), value);
+        if (ec != std::errc{} || end != input.data() + input.size() ||
+            value < std::numeric_limits<int8_t>::min() || value > std::numeric_limits<int8_t>::max()) {
+            throw std::runtime_error("Значение мыши должно быть в диапазоне -128..127.");
+        }
+        return value;
+    }
+
+    // Regexes are immutable and compiled once, not for every chord.
     int classify_subtoken(const std::string& sub_token, KeyConfigSubObject& merge_result) {
         KeyConfigSubObject result;
         std::smatch match;
-
-        // ^drag\(([a-zA-Z+]+),(-?\d+),(-?\d+)\)$
-        std::regex drag_regex(R"(^drag\(([a-zA-Z+]+),(-?\d+),(-?\d+)\)$)");
-        // ^move\((-?\d+),(-?\d+)\)$
-        std::regex move_regex(R"(^move\((-?\d+),(-?\d+)\)$)");
-        // ^click\(([a-zA-Z+]+)\)$
-        std::regex click_regex(R"(^click\(([a-zA-Z+]+)\)$)");
-        // ^wheel\((-?\d+)\)$
-        std::regex wheel_regex(R"(^wheel\((-?\d+)\)$)");
-        size_t maybe_multimedia_code = get_enum_as_uint_from_string<MultimediaCode>(sub_token);
-        size_t maybe_keyboard_code = get_enum_as_uint_from_string<WellKnownCode>(sub_token);
-        size_t maybe_modifier = get_enum_as_uint_from_string<KeyModMask>(sub_token);
+        static const std::regex drag_regex(R"(^drag\(([a-zA-Z+]+),(-?\d+),(-?\d+)\)$)", std::regex::optimize);
+        static const std::regex move_regex(R"(^move\((-?\d+),(-?\d+)\)$)", std::regex::optimize);
+        static const std::regex click_regex(R"(^click\(([a-zA-Z+]+)\)$)", std::regex::optimize);
+        static const std::regex wheel_regex(R"(^wheel\((-?\d+)\)$)", std::regex::optimize);
 
         if (std::regex_match(sub_token, match, drag_regex)) {
-            // 1. Проверка на DRAG: drag(строка+плюсы, число, число)
             result.type = KeyConfigSubObjectType::DRAG;
-            result.click_codes = 0;
-            auto sub_elements_of_click = split_click_buttons_by_plus(match[1].str());
-            for (auto click : sub_elements_of_click) {
-                size_t click_code = get_enum_as_uint_from_string<MouseClickCode>(click);
-                if (click_code == ~0UL) {
-                    throw std::runtime_error("Неизвестная кнопка мыши: " + click);
-                }
-                result.click_codes |= static_cast<uint8_t>(click_code);
-            }
-            result.num1 = std::stoi(match[2].str());
-            result.num2 = std::stoi(match[3].str());
+            result.click_codes = parse_mouse_buttons(match[1].str());
+            result.num1 = parse_mouse_coordinate(match[2].str());
+            result.num2 = parse_mouse_coordinate(match[3].str());
+            if (!result.num1 && !result.num2) throw std::runtime_error("Перетаскивание не может быть нулевым.");
         } else if (std::regex_match(sub_token, match, move_regex)) {
-            // 2. Проверка на MOVE: move(число, число)
             result.type = KeyConfigSubObjectType::MOVE;
-            result.num1 = std::stoi(match[1].str());
-            result.num2 = std::stoi(match[2].str());
-        } else if (std::regex_match(sub_token, match, click_regex)) {
-            // 3. Проверка на CLICK: click(строка+плюсы)
-            result.type = KeyConfigSubObjectType::CLICK;
-            result.click_codes = 0;
-            auto sub_elements_of_click = split_click_buttons_by_plus(match[1].str());
-            for (auto click : sub_elements_of_click) {
-                size_t click_code = get_enum_as_uint_from_string<MouseClickCode>(click);
-                if (click_code == ~0UL) {
-                    throw std::runtime_error("Неизвестная кнопка мыши: " + click);
-                }
-                result.click_codes |= static_cast<uint8_t>(click_code);
+            result.num1 = parse_mouse_coordinate(match[1].str());
+            result.num2 = parse_mouse_coordinate(match[2].str());
+            if (!result.num1 && !result.num2) {
+                throw std::runtime_error("Перемещение мыши не может быть нулевым.");
             }
+        } else if (std::regex_match(sub_token, match, click_regex)) {
+            result.type = KeyConfigSubObjectType::CLICK;
+            result.click_codes = parse_mouse_buttons(match[1].str());
         } else if (std::regex_match(sub_token, match, wheel_regex)) {
-            // 4. Проверка на WHEEL: wheel(число)
             result.type = KeyConfigSubObjectType::WHEEL;
-            result.num1 = std::stoi(match[1].str());
-        } else if (maybe_multimedia_code != ~0UL) {
-            // 5. Остался только парсинг строки через magic_enum. Пробуем найти тут MultimediaCode
+            result.num1 = parse_mouse_coordinate(match[1].str());
+            if (!result.num1) throw std::runtime_error("Прокрутка не может быть нулевой.");
+        } else if (const auto code = get_enum_as_uint_from_string<MultimediaCode>(sub_token); code != ~0UL) {
             result.type = KeyConfigSubObjectType::MULTIMEDIA;
-            result.multimedia = maybe_multimedia_code;
-        } else if (maybe_keyboard_code != ~0UL) {
-            // 6. Пробуем найти тут WellKnownCode
+            result.multimedia = code;
+        } else if (const auto code = get_enum_as_uint_from_string<WellKnownCode>(sub_token); code != ~0UL) {
             result.type = KeyConfigSubObjectType::KEYBOARD;
-            result.keyboard = maybe_keyboard_code;
-        } else if (maybe_modifier != ~0UL) {
-            // 7. Пробуем найти тут KeyModMask
+            result.keyboard = code;
+        } else if (const auto code = get_enum_as_uint_from_string<KeyModMask>(sub_token); code != ~0UL) {
             result.type = KeyConfigSubObjectType::MODIFIER;
-            result.modifier = maybe_modifier;
+            result.modifier = code;
         } else {
-            // 8. Ошибка парсинга
             return 1;
         }
-
+        // Duplicate modifiers are likely a typo rather than a new action.
+        if (result.modifier && (merge_result.modifier & result.modifier)) return 1;
         return merge_result.merge(result);
     }
 
@@ -289,10 +281,10 @@ private:
 
         for (char c : token) {
             if (c == '(') {
-                bracket_level++;
+                if (++bracket_level != 1) ++errors;
                 current_sub += c;
             } else if (c == ')') {
-                bracket_level--;
+                if (--bracket_level < 0) ++errors;
                 current_sub += c;
             } else if (c == '-' && bracket_level == 0) {
                 // Нашли разделитель подэлементов (вне скобок)
@@ -328,10 +320,10 @@ private:
 
         for (char c : str) {
             if (c == '(') {
-                bracket_level++;
+                if (++bracket_level != 1) throw std::runtime_error("Вложенные скобки в макросе.");
                 current_token += c;
             } else if (c == ')') {
-                bracket_level--;
+                if (--bracket_level < 0) throw std::runtime_error("Несогласованные скобки в макросе.");
                 current_token += c;
             } else if (c == ',' && bracket_level == 0) {
                 // Нашли разделитель токенов (вне скобок)
@@ -355,10 +347,16 @@ private:
     // Функция парсит строку конфигурации одной клавиши, извлекает величину задержки и передает строку на разбивку по символу ','
     KeyConfigObject get_config_string_tokens(const std::string& input, bool log_it = false) {
         KeyConfigObject data;
+        if (input == clear_binding_token) {
+            data.success = true;
+            data.keys.push_back({.type = KeyConfigSubObjectType::KEYBOARD});
+            return data;
+        }
 
         // Регулярное выражение разрешает: латиницу, цифры, _, -, +, а также круглые скобки и запятые внутри них.
         // [a-zA-Z0-9_+(),-]
-        std::regex main_regex(R"(^(?:\{delay\((\d+)\)\})?([a-zA-Z0-9_+(),-]+)$)");
+        if (input.size() > 4096) throw std::runtime_error("Слишком длинная строка макроса.");
+        static const std::regex main_regex(R"(^(?:\{delay\((\d+)\)\})?([a-zA-Z0-9_+(),-]+)$)", std::regex::optimize);
         std::smatch match;
 
         if (std::regex_match(input, match, main_regex)) {
@@ -433,13 +431,16 @@ private:
         if (button.empty()) {
             return;
         }
-        auto command = get_config_string_tokens(button);
-        if (!command.success) {
-            throw std::runtime_error("Некорректное назначение клавиши " +
-                                     std::to_string(key_id) + ": " + button);
+        try {
+            auto command = get_config_string_tokens(button);
+            if (!command.success) {
+                throw std::runtime_error("Некорректный синтаксис макроса.");
+            }
+            command.key_id = key_id;
+            result.push_back(std::move(command));
+        } catch (const std::exception& e) {
+            throw std::runtime_error("Клавиша " + std::to_string(key_id) + ": " + e.what());
         }
-        command.key_id = key_id;
-        result.push_back(std::move(command));
     }
 
     void parse_layer_knob(const Knob& knob, EncoderKeyIds ids, KeyConfigLayer& result) {
@@ -448,10 +449,7 @@ private:
         parse_layer_button(knob.cw, ids.cw, result);
     }
 
-    void parse_config_layer(const Layer& layer, KeyConfigLayer& result) {
-        // Use the vectors' logical shape, as before, allowing skipped
-        // assignments and avoiding assumptions from unverified metadata.
-        const DeviceLayout layout(layer.buttons.values.size(), layer.knobs.size());
+    void parse_config_layer(const Layer& layer, const DeviceLayout& layout, KeyConfigLayer& result) {
         for (size_t index = 0; index < layout.button_count(); ++index) {
             parse_layer_button(layer.buttons.values[index], layout.button_id(index), result);
         }

@@ -46,26 +46,16 @@ int LedModeCommand::execute()
     uint16_t vid = get_id(vid_);
     uint16_t pid = get_id(pid_);
 
-    uint8_t layer;
-    try {
-        size_t parsed = 0;
-        const int value = std::stoi(layer_, &parsed);
-        if (parsed != layer_.size() || value < 1 || value > 255) {
-            throw std::runtime_error("Недопустимый номер слоя.");
-        }
-        layer = static_cast<uint8_t>(value);
-    } catch (const std::exception& e) {
-        LOG_E("Слой не указан либо указан неверно. Дальнейшая работа невозможна.");
-        return -1;
+    const auto layer = parse_layer_number(layer_);
+    const auto mode = magic_enum::enum_cast<LedMode>(mode_, magic_enum::case_insensitive);
+    if (!mode) {
+        throw std::runtime_error("Неизвестный режим подсветки: " + mode_);
+    }
+    const auto color = color_.empty() ? std::optional<LedColor>{LedColor::Cyan}
+        : magic_enum::enum_cast<LedColor>(color_, magic_enum::case_insensitive);
+    if (!color) {
+        throw std::runtime_error("Неизвестный цвет подсветки: " + color_);
     }
 
-    LedMode mode = try_parse_enum_from_string<LedMode>(mode_, LedMode::Off, [](std::string print_me) {
-        LOG_D("Режим не указан либо невалиден: '{}'. Будет выбран 'off'", print_me);
-    });
-
-    LedColor color = try_parse_enum_from_string<LedColor>(color_, LedColor::Cyan, [](std::string print_me) {
-        LOG_D("Цвет не указан либо невалиден: '{}'. Будет выбран 'cyan'", print_me);
-    });
-
-    return program_led(vid, pid, layer, mode, color, path_, serial_);
+    return program_led(vid, pid, layer, *mode, *color, path_, serial_);
 }

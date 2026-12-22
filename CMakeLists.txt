@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Find the pkg-config tool to help locate hidapi
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 
 # Include CPM boilerplate here
 include(cmake/CPM.cmake)
@@ -83,6 +84,7 @@ target_include_directories(macromate_lib PUBLIC
 
 target_link_libraries(macromate_lib PUBLIC
     PkgConfig::HIDAPI
+    Threads::Threads
     magic_enum::magic_enum
     glaze::glaze
     quill::quill
@@ -103,6 +105,7 @@ add_executable(macromate_tests
     tests/sample_test.cpp
     tests/critical_regression_test.cpp
     tests/config_serde_regression_test.cpp
+    tests/config_workflow_regression_test.cpp
     tests/transport_regression_test.cpp
     tests/device_model_regression_test.cpp
 )

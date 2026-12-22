@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <optional>
+#include <utility>
 #include <stdexcept>
 
 #include "base_device.hpp"
@@ -53,56 +55,81 @@ public:
         if (result.has_value()) {
             return result.value();
         }
-        throw std::runtime_error("Ошибка при иинициализации HIDAPI");
+        throw std::runtime_error("Ошибка инициализации HIDAPI");
     }
 };
 
-static int read_device_config(uint16_t vid, uint16_t pid, std::string& file_name, std::string_view path = {},
-                              std::string_view serial = {}, size_t requested_layers = default_read_layers) {
+// A single result for CLI exit status and TUI feedback.
+struct OperationResult {
+    bool ok;
+    std::string message;
+
+    int exit_code() const noexcept { return ok ? 0 : -1; }
+};
+
+template<class Work>
+OperationResult run_device_operation(std::string_view operation, std::string_view success, Work&& work) {
     try {
-        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
-
-        DeviceConfig dc = devicePtr->fetch_device_config(requested_layers);
-
-        DeviceConfigSerDe kcsd (file_name);
-        kcsd.serialize_device_config(dc);
-    } catch (const std::exception& re) {
-        LOG_E("Ошибка операции MacroMate: {}", re.what());
-        return -1;
+        std::forward<Work>(work)();
+        LOG_I("{}", success);
+        return {true, std::string(success)};
+    } catch (const std::exception& e) {
+        auto message = std::string(operation) + ": " + e.what();
+        LOG_E("{}", message);
+        return {false, std::move(message)};
     }
-
-    return 0;
 }
 
-static int write_device_config(uint16_t vid, uint16_t pid, std::string& file_name, std::string_view path = {},
-                              std::string_view serial = {}) {
-    try {
-        DeviceConfig dc{};
-
-        DeviceConfigSerDe kcsd (file_name);
-        kcsd.deserialize_device_config(dc);
-
-        auto parsing_result = DeviceConfigValuesParser::instance().parse_config(dc);
-        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
-        devicePtr->program_keys(parsing_result);
-    } catch (const std::exception& re) {
-        LOG_E("Ошибка операции MacroMate: {}", re.what());
-        return -1;
-    }
-
-    return 0;
+inline OperationResult read_device_config_result(uint16_t vid, uint16_t pid, const std::string& file_name,
+    std::string_view path = {}, std::string_view serial = {}, size_t requested_layers = default_read_layers,
+    const ProgressCallback& progress = {}) {
+    return run_device_operation("Ошибка чтения конфигурации", "Конфигурация прочитана.", [&] {
+        report_progress(progress, "Поиск устройства");
+        auto device = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
+        auto config = device->fetch_device_config(requested_layers, progress);
+        report_progress(progress, "Сохранение конфигурации");
+        DeviceConfigSerDe(file_name).serialize_device_config(config);
+    });
 }
 
-static int program_led(uint16_t vid, uint16_t pid, uint8_t layer, LedMode mode, LedColor color,
-                       std::string_view path = {}, std::string_view serial = {}) {
-    try {
-        auto devicePtr = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
+inline OperationResult write_device_config_result(uint16_t vid, uint16_t pid, const std::string& file_name,
+    std::string_view path = {}, std::string_view serial = {}, const ProgressCallback& progress = {}) {
+    return run_device_operation("Ошибка записи конфигурации", "Конфигурация записана.", [&] {
+        report_progress(progress, "Проверка файла конфигурации");
+        DeviceConfig config{};
+        DeviceConfigSerDe(file_name).deserialize_device_config(config);
+        auto keys = DeviceConfigValuesParser::instance().parse_config(config);
+        report_progress(progress, "Поиск устройства");
+        auto device = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
+        device->program_keys(keys, progress);
+    });
+}
 
-        devicePtr->program_led(layer, mode, color);
-    } catch (const std::exception& re) {
-        LOG_E("Ошибка операции MacroMate: {}", re.what());
-        return -1;
-    }
+inline OperationResult program_led_result(uint16_t vid, uint16_t pid, uint8_t layer, LedMode mode,
+    LedColor color, std::string_view path = {}, std::string_view serial = {},
+    const ProgressCallback& progress = {}) {
+    return run_device_operation("Ошибка программирования подсветки", "Подсветка запрограммирована.", [&] {
+        report_progress(progress, "Поиск устройства");
+        auto device = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
+        // Keep the existing protocol mappings; surface unsupported choices in the log.
+        if (static_cast<uint8_t>(mode) > device->capabilities().max_native_led_mode) {
+            LOG_W("Режим подсветки не поддерживается нативно; будет использован режим Shock.");
+        }
+        device->program_led(layer, mode, color, progress);
+    });
+}
 
-    return 0;
+inline int read_device_config(uint16_t vid, uint16_t pid, const std::string& file_name,
+    std::string_view path = {}, std::string_view serial = {}, size_t requested_layers = default_read_layers) {
+    return read_device_config_result(vid, pid, file_name, path, serial, requested_layers).exit_code();
+}
+
+inline int write_device_config(uint16_t vid, uint16_t pid, const std::string& file_name,
+    std::string_view path = {}, std::string_view serial = {}) {
+    return write_device_config_result(vid, pid, file_name, path, serial).exit_code();
+}
+
+inline int program_led(uint16_t vid, uint16_t pid, uint8_t layer, LedMode mode, LedColor color,
+    std::string_view path = {}, std::string_view serial = {}) {
+    return program_led_result(vid, pid, layer, mode, color, path, serial).exit_code();
 }

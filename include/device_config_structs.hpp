@@ -1,11 +1,15 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
+// Empty string leaves a binding untouched; this explicit token clears it.
+inline constexpr std::string_view clear_binding_token = "{clear}";
+
 struct DeviceType {
-    int num_keys;
-    int num_encoders;
+    int num_keys{};
+    int num_encoders{};
 };
 
 struct Buttons {
@@ -41,8 +45,8 @@ struct Layer {
 };
 
 struct DeviceConfig {
-    DeviceType device_type;
-    int num_layers;
+    DeviceType device_type{};
+    int num_layers{};
     std::vector<Layer> layers;
 
     void clear() {
