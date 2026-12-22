@@ -20,6 +20,6 @@ target_link_libraries(macromate-tui-ui PUBLIC
 
 add_executable(macromate-tui
     src/main.cpp
-    src/interactive_interface.cpp
+    src/tui_application.cpp
 )
 target_link_libraries(macromate-tui PRIVATE macromate-tui-ui CLI11::CLI11)

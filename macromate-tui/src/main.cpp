@@ -7,7 +7,7 @@
 #include "logger.hpp"
 #include "macromate/version.hpp"
 #include "ftxui_log_sink.hpp"
-#include "interactive_interface.hpp"
+#include "tui_application.hpp"
 #include "tui_options.hpp"
 
 int main(int argc, char** argv) {
@@ -23,12 +23,12 @@ int main(int argc, char** argv) {
         const auto verbosity = options.verbosity();
         macromate::logging::LoggerSession logging("macromate-tui.log", verbosity, {sink});
         try {
-            LOG_D("Interactive mode selected.");
+            LOG_D("Starting terminal interface.");
             // The UI's workers are joined before the logging session is destroyed.
-            return run_interactive(options.fullscreen, *history, verbosity);
+            return run_tui(options.fullscreen, *history, verbosity);
         } catch (const std::exception& e) {
-            LOG_E("Interactive session failed: {}", e.what());
-            std::cerr << "Interactive session failed: " << e.what() << '\n';
+            LOG_E("Terminal interface failed: {}", e.what());
+            std::cerr << "Terminal interface failed: " << e.what() << '\n';
             return -1;
         }
     } catch (const std::exception& e) {

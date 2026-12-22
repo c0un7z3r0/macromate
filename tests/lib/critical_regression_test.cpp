@@ -100,7 +100,7 @@ DeviceConfig config_with_buttons(size_t count, const std::string& value) {
 }
 } // namespace
 
-// P0-01: an all-zero fixed-size array is not an absent command.
+// An all-zero fixed-size array is not an absent command.
 TEST(CriticalPackets, OptionalCommandsRepresentAbsence) {
     DeviceType type{};
     EXPECT_FALSE(Protocol_8840::make_start_led_packet(1));
@@ -146,7 +146,7 @@ TEST(CriticalPackets, Unsupported8890ReadDoesNotSendAnything) {
     EXPECT_TRUE(exchange.sent.empty());
 }
 
-// P0-02: finite layer scan; exact limits before identifier narrowing.
+// Finite layer scan; exact limits before identifier narrowing.
 TEST(CriticalCounters, ReadsAtMostThreeLayers) {
     HidExchange exchange;
     exchange.replies.push_back({0x03, 0xfb, 1, 0});
@@ -203,7 +203,7 @@ TEST(CriticalCounters, RejectsTooManyLayersBeforeWriting) {
     EXPECT_TRUE(exchange.sent.empty());
 }
 
-// P0-03: errors terminate the operation, including partial transfers.
+// Errors terminate the operation, including partial transfers.
 TEST(CriticalErrors, DisconnectedDeviceCannotReadOrWrite) {
     HidExchange exchange;
     exchange.connected = false;
@@ -445,8 +445,8 @@ TEST(CriticalMacros, RejectsUnknownAndUnrepresentableActions) {
     EXPECT_THROW(Protocol_8890::make_key_bind_packet(macro, 1), std::runtime_error);
 }
 
-// P1-01/P1-08: each revision keeps its own builder, but the
-// experimental command prefixes now match and the rest of the report is zero.
+// Both revisions use independent builders; the common request prefix
+// is followed by zero padding.
 TEST(ProtocolRegression, CompactRequestsAreZeroPaddedForBothRevisions) {
     DevicePacket expected_type{};
     expected_type[0] = 0x03;
@@ -478,7 +478,7 @@ TEST(ProtocolRegression, CompactRequestsAreZeroPaddedForBothRevisions) {
         EXPECT_EQ(*read8842, expected);
     }
 }
-// P1-02: MOVE must keep the movement type length and not become CLICK.
+// MOVE must keep the movement type length and not become CLICK.
 TEST(ProtocolRegression, MouseMoveDoesNotFallThroughToClick) {
     auto macro = keyboard_macro(1);
     macro.keys[0] = KeyConfigSubObject{
@@ -499,7 +499,7 @@ TEST(ProtocolRegression, MouseMoveDoesNotFallThroughToClick) {
     EXPECT_EQ(click[12], 1);
 }
 
-// P1-03: use a code with a nonzero high byte to catch byte-order mistakes.
+// Use a code with a nonzero high byte to catch byte-order mistakes.
 TEST(ProtocolRegression, MultimediaEncodingIsExplicitLittleEndian) {
     auto macro = keyboard_macro(1);
     macro.keys[0] = KeyConfigSubObject{
@@ -535,7 +535,7 @@ TEST(ProtocolRegression, RightWinModifierIsNotLost) {
     EXPECT_EQ(decoded.value, "RWin-A");
 }
 
-// P1-06: explicit checks, no packed struct reinterpretation.
+// Explicit checks, no packed struct reinterpretation.
 TEST(ProtocolRegression, InvalidTypeReplyPreservesCallerValue) {
     DeviceType type{.num_keys = 42, .num_encoders = 2};
     for (const auto& reply : std::vector<std::vector<uint8_t>>{
@@ -634,7 +634,7 @@ TEST(ProtocolRegression, DecodedClickRemainsAMouseAction) {
     EXPECT_EQ(Protocol_8840::decode_read_config_response(report).value, "Ctrl-click(Left)");
 }
 
-// P1-07: Delay is a single 16-bit value for the whole 884x macro.
+// Delay is a single 16-bit value for the whole 884x macro.
 TEST(DelayRegression, DelayParserAcceptsFullUint16Range) {
     auto& parser = DeviceConfigValuesParser::instance();
     for (int delay : {0, 1, 258, 65535}) {

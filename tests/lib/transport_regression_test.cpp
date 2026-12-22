@@ -85,7 +85,7 @@ static_assert(!std::is_copy_assignable_v<Transport>);
 static_assert(!std::is_move_constructible_v<Transport>);
 } // namespace
 
-// P1-04: reference-counted library lifetime and unique ownership.
+// Reference-counted library lifetime and unique ownership.
 TEST(TransportRegression, EnumerationDoesNotShutDownAnOpenHandle) {
     FakeHidApi::reset();
     {
@@ -165,7 +165,7 @@ TEST(TransportRegression, InvalidDeviceDoesNotInitializeHidapi) {
     EXPECT_EQ(FakeHidApi::init_calls, 0);
 }
 
-// P1-05: selection is based on HID paths, not a VID/PID/SN tuple.
+// Selection is based on HID paths, not a VID/PID/SN tuple.
 TEST(TransportRegression, SameVidPidAndSerialRetainDistinctInterfaces) {
     FakeHidApi::reset();
     auto devices = TestTransport::enumerate_acceptable_devices(0x1189, 0x8840);

@@ -5,4 +5,4 @@
 class LogHistory;
 
 /// Run the terminal interface on the main thread.
-int run_interactive(bool fullscreen, const LogHistory& history, macromate::logging::Verbosity verbosity);
+int run_tui(bool fullscreen, const LogHistory& history, macromate::logging::Verbosity verbosity);

@@ -4,12 +4,12 @@
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/screen/terminal.hpp>
 
-#include "interactive_interface.hpp"
+#include "tui_application.hpp"
 #include "ui_views.hpp"
 #include "logger.hpp"
 
 /// Run the terminal interface on the main thread.
-int run_interactive(bool fullscreen, const LogHistory& history, macromate::logging::Verbosity verbosity) {
+int run_tui(bool fullscreen, const LogHistory& history, macromate::logging::Verbosity verbosity) {
     using namespace ftxui;
     using namespace macromate::tui;
 
