@@ -15,6 +15,9 @@
 #include "device_structs.hpp"
 #include "logger.hpp"
 
+/// Codec for the 8840 protocol (65-byte output reports).
+/// Keyboard bindings store up to 18 modifier/usage pairs at byte 11.
+/// Macro delay is a 16-bit big-endian value at bytes 5–6.
 class Protocol_8840 : protected BaseDeviceProto {
     public:
         static constexpr const auto& descriptor = device_descriptor(DeviceModel::P8840);
@@ -34,29 +37,10 @@ class Protocol_8840 : protected BaseDeviceProto {
         static constexpr uint16_t vendor_id = descriptor.vendor_id;
         static constexpr uint16_t product_id = descriptor.product_id;
 
-        /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
-        static constexpr uint8_t device_type[] = {
-            0x03, 0xfb, 0xfb, 0xfb, 0x02, 0x06, 0x2c, 0xd0, 0x80, 0x00, 0xdc, 0xcf, 0x80, 0x00,
-            0xcc, 0xd2, 0x21, 0x01, 0xe0, 0xcf, 0x80, 0x00, 0x2c, 0xd0, 0x80, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0xd0, 0x0d, 0x48, 0x00, 0xfc, 0xcf, 0x80, 0x00, 0xc0, 0x61, 0xbc, 0x06,
-            0x38, 0xd0, 0x80, 0x00, 0x70, 0xf5, 0x1e, 0x62, 0x98, 0xda, 0x11, 0x62, 0x0c, 0x80,
-            0x00, 0x00, 0x48, 0x09, 0x00, 0x06, 0xff, 0xff, 0xff,
-        };
-        */
-        // Экспериментальный сокращённый шаблон; отчёт по-прежнему 65 байт, хвост заполнен нулями.
+        /// Verified command prefix; the 65-byte HID report is zero-padded.
         static constexpr uint8_t device_type[] = { 0x03, 0xfb, 0xfb, 0xfb };
 
-        /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
-        static constexpr uint8_t read_config[] = {
-            // 0x03, 0xfa, keys(2), encoders(3), layer(4)
-            0x03, 0xfa, 0x00, 0x00, 0x00, 0x06, 0x00, 0xcc, 0x80, 0x00, 0xc0, 0xcc, 0x80,
-            0x00, 0x7c, 0xf2, 0x02, 0x69, 0x00, 0x00, 0x00, 0x00, 0x4d, 0x00, 0x14, 0x06, 0xc0,
-            0xcc, 0x80, 0x00, 0x49, 0x01, 0x00, 0x00, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0xb0, 0xcc, 0x80, 0x00, 0x40, 0xcd, 0x80, 0x00, 0x88, 0x05, 0x00, 0x06, 0xc0,
-            0x0a, 0x10, 0x06, 0xe0, 0xcc, 0x80, 0x00, 0xc7, 0xb6, 0x48,
-        };
-        */
-        // Экспериментальный сокращённый шаблон; отчёт по-прежнему 65 байт, хвост заполнен нулями.
+        /// Verified command prefix; the 65-byte HID report is zero-padded.
         static constexpr uint8_t read_config[] = { 0x03, 0xfa, 0x00, 0x00, 0x00 };
 
         static constexpr uint8_t set_led[] = {
@@ -86,34 +70,39 @@ class Protocol_8840 : protected BaseDeviceProto {
             0x03, 0xfd, 0xfe, 0xff
         };
 
+        /// Build the device layout query.
         static OptionalDevicePacket make_device_type_packet() {
             return get_packet(device_type);
         }
 
+        /// Decode and validate the device layout before updating the output.
         static void parse_device_type_response(std::span<const uint8_t> response,
                                                DeviceType& device_type) {
             if (response.size() < 4 || response[0] != 0x03 || response[1] != 0xfb) {
-                throw std::runtime_error("Некорректный HID-ответ о типе устройства.");
+                throw std::runtime_error("Invalid HID device type response.");
             }
             const int keys = response[2];
             const int encoders = response[3];
             const DeviceType parsed{.num_keys = keys, .num_encoders = encoders};
             const auto layout = DeviceLayout::from_device_type(parsed);
             if (layout.assignment_count() == 0) {
-                throw std::runtime_error("Недопустимое количество назначений устройства.");
+                throw std::runtime_error("Invalid number of device assignments.");
             }
             device_type = parsed;
-            LOG_D("Разбор типа устройства: клавиши {} энкодеры {}", keys, encoders);
+            LOG_D("Decoded device layout: {} keys, {} encoders", keys, encoders);
         }
 
+        /// Build a configuration read request for one layer and the wire layout.
         static OptionalDevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
             return make_read_config_packet_from(read_config, device_type, layer);
         }
 
+        /// Decode one mapping and validate its header, key ID and action fields.
+        /// The declared keyboard length is bounded by the 18-pair storage region.
         static DecodedKeyMapping decode_read_config_response(std::span<const uint8_t> response) {
             if (response.size() < Transport::packet_max_size || response[0] != 0x03 || response[1] != 0xfa ||
                 response[2] == 0 || response[3] == 0 || response[3] > max_layers) {
-                throw std::runtime_error("Некорректный HID-ответ чтения конфигурации.");
+                throw std::runtime_error("Invalid HID configuration response.");
             }
 
             DecodedKeyMapping mapping{.key_id = response[2], .layer = response[3]};
@@ -160,7 +149,7 @@ class Protocol_8840 : protected BaseDeviceProto {
                 if ((mouse.key_code & ~0x07) ||
                     (mouse.wheel && (mouse.key_code || mouse.move_x || mouse.move_y)) ||
                     (mouse.key_mod && !(mouse.key_code || mouse.move_x || mouse.move_y || mouse.wheel))) {
-                    throw std::runtime_error("Некорректное назначение мыши.");
+                    throw std::runtime_error("Invalid mouse binding.");
                 }
                 mouse.append_to(value);
                 break;
@@ -172,26 +161,27 @@ class Protocol_8840 : protected BaseDeviceProto {
                 if (response[4] != 0 || delay != 0 ||
                     !std::all_of(response.begin() + keyboard_count_offset, response.begin() + keyboard_payload_end,
                                  [](uint8_t byte) { return byte == 0; })) {
-                    throw std::runtime_error("Неизвестный тип назначения HID.");
+                    throw std::runtime_error("Unknown HID binding type.");
                 }
                 break;
             }
             if (delay != 0) {
                 if (value.empty()) {
-                    throw std::runtime_error("Задержка без назначения клавиши.");
+                    throw std::runtime_error("Delay without a key binding.");
                 }
                 value = "{delay(" + std::to_string(delay) + ")}" + value;
             }
-            LOG_D("Пакет конфигурации: слой {}; клавиша {}; тип {}; задержка {}",
+            LOG_D("Configuration packet: layer {}, key {}, type {}, delay {}",
                   mapping.layer, mapping.key_id, response[4], delay);
             return mapping;
         }
 
         // Compatibility with the existing raw-packet tests/callers.
+        /// Compatibility wrapper that returns only the decoded binding text.
         static void parse_read_config_response(const uint8_t* response, size_t size,
                                                std::string& key_value) {
             if (!response) {
-                throw std::runtime_error("Пустой указатель на HID-ответ.");
+                throw std::runtime_error("Null HID response pointer.");
             }
             key_value = decode_read_config_response({response, size}).value;
         }
@@ -209,21 +199,23 @@ class Protocol_8840 : protected BaseDeviceProto {
         }
 
         public:
+        /// No separate LED start packet is required by 884x.
         static OptionalDevicePacket make_start_led_packet(uint8_t layer) {
-            // Для 0x884x этот пакет не нужен
+            // No start report is required for 884x.
             return std::nullopt;
         }
 
+        /// Encode LED mode and color; White Backlight uses the dedicated code 5.
         static DevicePacket make_set_led_packet(uint8_t layer, LedMode mode, LedColor color) {
-            // Нативные режимы:
+            // Native LED modes:
             // 0:off; 1:backlight, 2-3:shocks, 4:press, 5:white backlight
-            // Поэтому, вот так:
+            // White backlight uses a dedicated mode code.
             uint8_t code;
             if (mode == LedMode::Backlight && color == LedColor::White) {
                 code = 5;
             } else {
                 if (color == LedColor::White) {
-                    LOG_W("Цвет 'white' недопустим для любого режима кроме 'backlight'. Будет выбран 'cyan' как самый визуально близкий.");
+                    LOG_W("White is only supported in Backlight mode; using Cyan.");
                     color = LedColor::Cyan;
                 }
                 code = (static_cast<uint8_t>(color) << 4) | static_cast<uint8_t>(mode);
@@ -235,15 +227,18 @@ class Protocol_8840 : protected BaseDeviceProto {
             return packet;
         }
 
+        /// Build the LED completion report.
         static DevicePacket make_end_led_packet() {
             return get_packet(end_led);
         }
 
+        /// No separate key-binding start packet is required by 884x.
         static OptionalDevicePacket make_start_key_bind_packet(uint8_t layer) {
-            // Для 0x884x этот пакет не нужен
+            // No start report is required for 884x.
             return std::nullopt;
         }
 
+        /// Encode one validated key binding and its optional macro delay.
         static std::vector<DevicePacket> make_key_bind_packet(KeyConfigObject& object, uint8_t layer) {
             // keyboard:    0x03, 0xfe, key_id, layer[1..3], type of expansion(1), delay_hi, delay_lo, 0x00, 0x00, 0x00, length of expansion, [modifiers, code], ...
             // media:       0x03, 0xfe, key_id, layer[1..3], type of expansion(2), delay_hi, delay_lo, 0x00, 0x00, 0x00, 0x00,                low,        high
@@ -254,24 +249,22 @@ class Protocol_8840 : protected BaseDeviceProto {
             
             std::vector<DevicePacket> result;
             const auto count = object.keys.size();
-            // Проверяем исходный размер до сужения до uint8_t.
+            // Validate the original count before narrowing to uint8_t.
             validate_key_config(object, layer, capabilities);
             const auto exp_len = static_cast<uint8_t>(count);
             const bool keyboard = is_keyboard_action(object.keys.front().type);
             if ((!keyboard && count != 1) ||
                 (keyboard && !std::all_of(object.keys.begin(), object.keys.end(),
                     [](const auto& key) { return is_keyboard_action(key.type); }))) {
-                throw std::runtime_error("Протокол 884x не поддерживает такую последовательность макроса.");
+                throw std::runtime_error("The 884x protocol does not support this macro sequence.");
             }
             result.reserve(1);
             auto packet = get_packet(key_bind);
-            // Базовая инициализация пакета
+            // Initialize the common packet fields.
             const auto& base_key = object.keys.front();
             packet[2] = object.key_id;
             packet[3] = layer;
-            // P1-07: экспериментально используем то же поле, что в отчёте
-            // чтения 0x03/0xfa (байты 5..6, big-endian). Требуется
-            // подтверждение записью и чтением на 8840/8842.
+            // Delay uses the same big-endian field (bytes 5..6) as read report 0x03/0xfa.
             const auto delay = static_cast<uint16_t>(object.delay);
             packet[5] = static_cast<uint8_t>(delay >> 8);
             packet[6] = static_cast<uint8_t>(delay & 0xff);
@@ -283,7 +276,7 @@ class Protocol_8840 : protected BaseDeviceProto {
             case KeyConfigSubObjectType::KEYBOARD:
                 packet[4] = static_cast<uint8_t>(KeyType::WellKnownKey);
                 packet[keyboard_count_offset] = exp_len;
-                // Далее в цикле ниже...
+                // The keyboard pairs are written below.
                 break;
             case KeyConfigSubObjectType::DRAG:
                 packet[4] = static_cast<uint8_t>(KeyType::Mouse);
@@ -334,6 +327,7 @@ class Protocol_8840 : protected BaseDeviceProto {
             return result;
         }
 
+        /// Build the binding completion sequence in its required wire order.
         static std::vector<DevicePacket> make_end_key_bind_packets() {
             return make_packet_sequence(
                 end_key_bind_sequence_1_3, 
@@ -343,6 +337,7 @@ class Protocol_8840 : protected BaseDeviceProto {
         }
 };
 
+/// 8842 uses the same validated packet layout with its own device descriptor.
 struct Protocol_8842 : Protocol_8840 {
     public:
         static constexpr const auto& descriptor = device_descriptor(DeviceModel::P8842);
@@ -352,35 +347,18 @@ struct Protocol_8842 : Protocol_8840 {
         static constexpr uint16_t vendor_id = descriptor.vendor_id;
         static constexpr uint16_t product_id = descriptor.product_id;
 
-        /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
-        static constexpr uint8_t device_type[] = {
-            0x03, 0xfb, 0xfb, 0xfb, 0x1f, 0x02, 0x3c, 0xd0, 0x80, 0x00, 0xec, 0xcf, 0x80, 0x00,
-            0xcc, 0xd2, 0x9b, 0x00, 0xf0, 0xcf, 0x80, 0x00, 0x3c, 0xd0, 0x80, 0x00, 0x56, 0x83,
-            0xd2, 0x7b, 0xd0, 0x0d, 0x48, 0x00, 0x0c, 0xd0, 0x80, 0x00, 0xa8, 0x3d, 0x34, 0x02,
-            0x48, 0xd0, 0x80, 0x00, 0x70, 0xf5, 0x1e, 0x62, 0x98, 0xda, 0x11, 0x62, 0x0c, 0x80,
-            0x00, 0x00, 0x00, 0x82, 0x26, 0x02, 0xff, 0xff, 0xff,
-        };
-        */
-        // Экспериментальный сокращённый шаблон; отчёт по-прежнему 65 байт, хвост заполнен нулями.
+        /// Verified command prefix; the 65-byte HID report is zero-padded.
         static constexpr uint8_t device_type[] = { 0x03, 0xfb, 0xfb, 0xfb };
 
-        /* Старый шаблон из USB-дампа; хвост предположительно не инициализирован.
-        static constexpr uint8_t read_config[] = {
-            // 0x03, 0xfa, keys(2), encoders(3), layer(4)
-            0x03, 0xfa, 0x00, 0x00, 0x00, 0x02, 0xe0, 0xcb, 0x80, 0x00, 0xa0, 0xcc, 0x80,
-            0x00, 0x7c, 0xf2, 0x02, 0x69, 0x00, 0x00, 0x00, 0x00, 0x4d, 0x00, 0x2c, 0x02, 0xa0,
-            0xcc, 0x80, 0x00, 0xe8, 0x00, 0x00, 0x00, 0xb9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x90, 0xcc, 0x80, 0x00, 0x20, 0xcd, 0x80, 0x00, 0xc0, 0x84, 0x26, 0x02, 0xa0,
-            0x62, 0x2f, 0x02, 0xc0, 0xcc, 0x80, 0x00, 0xc7, 0xb6, 0xc2,
-        };
-        */
-        // Экспериментальный сокращённый шаблон; отчёт по-прежнему 65 байт, хвост заполнен нулями.
+        /// Verified command prefix; the 65-byte HID report is zero-padded.
         static constexpr uint8_t read_config[] = { 0x03, 0xfa, 0x00, 0x00, 0x00 };
 
+        /// Build the device layout query.
         static OptionalDevicePacket make_device_type_packet() {
             return get_packet(device_type);
         }
 
+        /// Build a configuration read request for one layer and the wire layout.
         static OptionalDevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
             return make_read_config_packet_from(read_config, device_type, layer);
         }

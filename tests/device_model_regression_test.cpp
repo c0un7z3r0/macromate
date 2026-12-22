@@ -22,7 +22,6 @@ TEST(DeviceRegistryRegression, LookupAndProtocolsAgree) {
     EXPECT_FALSE(supported_device(0x1189, 0xffff));
     EXPECT_FALSE(supported_device(0xffff, 0x8840));
     EXPECT_EQ(max_supported_layers(), 3);
-    EXPECT_EQ(default_read_layers, 3);
 }
 
 TEST(DeviceRegistryRegression, KnownCapabilities) {

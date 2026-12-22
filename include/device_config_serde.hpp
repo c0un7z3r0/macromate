@@ -11,6 +11,7 @@
 
 #include "device_config_structs.hpp"
 
+/// Configuration formats selected by filename extension.
 enum DeviceConfigFileType {
     Unknown, JSON, YAML, TOML
 };
@@ -28,7 +29,7 @@ template <>
 struct glz::meta<Buttons> {
     using T = Buttons;
     
-    // Лямбда для записи: сериализует вектор в JSON-строку [] и возвращает её как представление
+    // Serialize the vector to a JSON array string and return a view of its buffer.
     static constexpr auto to_json = [](const T& s) -> std::string_view {
         auto json = glz::write_json(s.values);
         s.codec_error = !json.has_value();
@@ -36,12 +37,12 @@ struct glz::meta<Buttons> {
         return s.buffer;
     };
 
-    // Лямбда для чтения: получает строку из файла и преобразует её обратно в вектор
+    // Deserialize the nested JSON array string into the vector.
     static constexpr auto from_json = [](T& s, const std::string& str) {
         s.codec_error = static_cast<bool>(glz::read_json(s.values, str));
     };
 
-    // glz::custom указывает Glaze полностью заменить стандартное поведение для Buttons
+    // Use custom serialization for Buttons.
     static constexpr auto value = glz::custom<from_json, to_json>;
 };
 
@@ -74,14 +75,19 @@ struct glz::meta<DeviceConfig> {
     );
 };
 
+/// Serialize and deserialize configurations in JSON, YAML and TOML.
 class DeviceConfigSerDe {
     public:
+        /// Select a configuration path and infer its format.
         DeviceConfigSerDe(const std::string& config_file);
         ~DeviceConfigSerDe();
 
+        /// Change the configuration path and infer its format.
         void set_config_file(const std::string& config_file);
 
+        /// Validate and atomically save a configuration without replacing a valid file on failure.
         void serialize_device_config(const DeviceConfig& config);
+        /// Read into a temporary object and validate before replacing the caller’s configuration.
         void deserialize_device_config(DeviceConfig& config);
 
     private:

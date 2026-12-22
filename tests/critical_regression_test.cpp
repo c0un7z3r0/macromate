@@ -53,6 +53,19 @@ private:
 };
 
 using Fake8840 = Device<Protocol_8840, FakeTransport>;
+using Fake8842 = Device<Protocol_8842, FakeTransport>;
+
+template<uint8_t Count>
+struct LimitedReadProtocol : Protocol_8840 {
+    static constexpr DeviceCapabilities capabilities = [] {
+        auto caps = Protocol_8840::capabilities;
+        caps.max_layers = Count;
+        return caps;
+    }();
+};
+
+template<uint8_t Count>
+using LimitedReadDevice = Device<LimitedReadProtocol<Count>, FakeTransport>;
 using Fake8890 = Device<Protocol_8890, FakeTransport>;
 
 KeyConfigObject keyboard_macro(size_t size) {
@@ -581,8 +594,8 @@ TEST(ProtocolRegression, LayerAssignmentsAreOrderedByKeyId) {
     exchange.replies.push_back(second);
     exchange.replies.push_back(key_reply(1, 1)); // A
     exchange.replies.emplace_back();
-    Fake8840 device(std::in_place, exchange);
-    const auto config = device.fetch_device_config(1);
+    LimitedReadDevice<1> device(std::in_place, exchange);
+    const auto config = device.fetch_device_config();
     ASSERT_EQ(config.layers.size(), 1);
     EXPECT_EQ(config.layers[0].buttons.values, (std::vector<std::string>{"A", "B"}));
 }
@@ -609,8 +622,8 @@ TEST(ProtocolRegression, FourEncoderOrderIsPreservedAfterReordering) {
         exchange.replies.push_back(reply);
     }
     exchange.replies.emplace_back();
-    Fake8840 device(std::in_place, exchange);
-    const auto config = device.fetch_device_config(1);
+    LimitedReadDevice<1> device(std::in_place, exchange);
+    const auto config = device.fetch_device_config();
     ASSERT_EQ(config.layers.size(), 1);
     const auto& layer = config.layers.front();
     ASSERT_EQ(layer.buttons.values.size(), 12);
@@ -770,31 +783,46 @@ TEST(MacroLimitRegression, ZeroCountMayBeModifierOnly) {
     EXPECT_TRUE(Protocol_8840::decode_read_config_response(report).value.empty());
 }
 
-// P1-10: explicit layer count, bounded waiting, no successful partial read.
-TEST(LayerReadRegression, ExplicitCountDoesNotProbeTheNextLayer) {
-    for (size_t count : {size_t{1}, size_t{2}, size_t{3}}) {
-        HidExchange exchange;
-        exchange.replies.push_back({0x03, 0xfb, 1, 0});
-        for (size_t layer = 1; layer <= count; ++layer) {
-            exchange.replies.push_back(key_reply(static_cast<uint8_t>(layer)));
-            exchange.replies.emplace_back();
-        }
-        Fake8840 device(std::in_place, exchange);
-        const auto config = device.fetch_device_config(count);
-        EXPECT_EQ(config.num_layers, static_cast<int>(count));
-        EXPECT_EQ(config.layers.size(), count);
-        ASSERT_EQ(exchange.sent.size(), count + 1);
-        EXPECT_EQ(exchange.sent.back()[4], count);
+// Read exactly the number of layers advertised by the selected protocol.
+template<class ReadDevice>
+static void expect_all_supported_layers_read(size_t count) {
+    HidExchange exchange;
+    exchange.replies.push_back({0x03, 0xfb, 1, 0});
+    for (size_t layer = 1; layer <= count; ++layer) {
+        exchange.replies.push_back(key_reply(static_cast<uint8_t>(layer)));
+        exchange.replies.emplace_back();
     }
+    ReadDevice device(std::in_place, exchange);
+    std::vector<OperationProgress> progress;
+    const auto config = device.fetch_device_config([&](OperationProgress update) {
+        progress.push_back(std::move(update));
+    });
+    EXPECT_EQ(config.num_layers, static_cast<int>(count));
+    EXPECT_EQ(config.layers.size(), count);
+    ASSERT_EQ(exchange.sent.size(), count + 1);
+    for (size_t layer = 1; layer <= count; ++layer) {
+        EXPECT_EQ(exchange.sent[layer][4], layer);
+    }
+    ASSERT_TRUE(!progress.empty());
+    EXPECT_EQ(progress.back().completed, count);
+    EXPECT_EQ(progress.back().total, count);
 }
 
-TEST(LayerReadRegression, InvalidCountFailsBeforeAnyHidCommand) {
-    for (size_t count : {size_t{0}, size_t{4}, size_t{256}}) {
-        HidExchange exchange;
-        Fake8840 device(std::in_place, exchange);
-        EXPECT_THROW(device.fetch_device_config(count), std::runtime_error);
-        EXPECT_TRUE(exchange.sent.empty());
-    }
+TEST(LayerReadRegression, ReadsAllSupportedLayersForEach884xModel) {
+    expect_all_supported_layers_read<Fake8840>(3);
+    expect_all_supported_layers_read<Fake8842>(3);
+}
+
+TEST(LayerReadRegression, RespectsSmallerCapabilityCount) {
+    expect_all_supported_layers_read<LimitedReadDevice<1>>(1);
+    expect_all_supported_layers_read<LimitedReadDevice<2>>(2);
+}
+
+TEST(LayerReadRegression, InvalidCapabilityCountFailsBeforeAnyHidCommand) {
+    HidExchange exchange;
+    LimitedReadDevice<0> device(std::in_place, exchange);
+    EXPECT_THROW(device.fetch_device_config(), std::runtime_error);
+    EXPECT_TRUE(exchange.sent.empty());
 }
 
 TEST(LayerReadRegression, BriefPausesDoNotTruncateLayers) {
@@ -809,8 +837,8 @@ TEST(LayerReadRegression, BriefPausesDoNotTruncateLayers) {
         exchange.replies.push_back(key_reply(layer, 2));
         exchange.replies.emplace_back();
     }
-    Fake8840 device(std::in_place, exchange);
-    const auto config = device.fetch_device_config(2);
+    LimitedReadDevice<2> device(std::in_place, exchange);
+    const auto config = device.fetch_device_config();
     EXPECT_EQ(config.num_layers, 2);
     ASSERT_EQ(config.layers.size(), 2);
     EXPECT_EQ(config.layers[0].buttons.values.size(), 2);
@@ -828,7 +856,7 @@ TEST(LayerReadRegression, ThreeTimeoutsOnLaterLayerStopWithError) {
     exchange.replies.emplace_back();
     exchange.replies.push_back(key_reply(2)); // Too late to be accepted.
     Fake8840 device(std::in_place, exchange);
-    EXPECT_THROW(device.fetch_device_config(2), std::runtime_error);
+    EXPECT_THROW(device.fetch_device_config(), std::runtime_error);
     EXPECT_EQ(exchange.sent.size(), 3);
     EXPECT_EQ(exchange.replies.size(), 1);
 }
@@ -875,8 +903,8 @@ TEST(ClearBinding, FullBackupMarksExplicitlyEmptyAssignment) {
     empty[12] = 0;
     exchange.replies.push_back(empty);
     exchange.replies.emplace_back(); // end of layer
-    Fake8840 device(std::in_place, exchange);
-    const auto config = device.fetch_device_config(1);
+    LimitedReadDevice<1> device(std::in_place, exchange);
+    const auto config = device.fetch_device_config();
     ASSERT_EQ(config.layers.size(), 1);
     ASSERT_EQ(config.layers[0].buttons.values.size(), 1);
     EXPECT_EQ(config.layers[0].buttons.values[0], clear_binding_token);
@@ -893,8 +921,8 @@ TEST(ConfigDiagnostics, PacketFailureReportsPartialWrite) {
     } catch (const std::runtime_error& e) {
         error = e.what();
     }
-    EXPECT_NE(error.find("2 из"), std::string::npos);
-    EXPECT_NE(error.find("частично"), std::string::npos);
+    EXPECT_NE(error.find("2 of"), std::string::npos);
+    EXPECT_NE(error.find("partially"), std::string::npos);
     EXPECT_EQ(exchange.sent.size(), 2);
 }
 

@@ -1,5 +1,11 @@
 #include <cstdint>
 #include <algorithm>
+#include <filesystem>
+#include <format>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <vector>
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_options.hpp>
 #include <ftxui/component/screen_interactive.hpp>
@@ -14,106 +20,76 @@
 #include "logger.hpp"
 #include "devices.hpp"
 #include "background_operation.hpp"
-#include "shared_functions.hpp"
+#include "led_settings.hpp"
+#include "led_settings_component.hpp"
 
+/// Filter log entries by severity.
 static bool should_show_log(quill::LogLevel level, int filter_index) {
-    if (filter_index == 1) { // Информационные сообщения и выше
+    if (filter_index == 1) {
         return level >= quill::LogLevel::Info;
     }
-    if (filter_index == 2) { // Предупреждения и ошибки
+    if (filter_index == 2) {
         return level >= quill::LogLevel::Warning;
     }
-    return true; // 0 - Все логи
+    return true;
 }
 
 namespace fs = std::filesystem;
 
-// Функция для получения списка файлов и папок в директории
+/// Build the file-picker list for the current directory.
 static std::vector<std::string> get_directory_contents(const fs::path& current_path) {
     std::vector<std::string> entries;
-    
-    // Добавляем пункт возврата назад, если мы не в корне
+
     if (current_path.has_parent_path() && current_path != current_path.root_path()) {
-        entries.push_back(".. [Вверх]");
+        entries.push_back(".. [Up]");
     }
 
     try {
         for (const auto& entry : fs::directory_iterator(current_path)) {
             std::string name = entry.path().filename().string();
             if (entry.is_directory()) {
-                entries.push_back("[" + name + "]"); // Помечаем папки скобками
+                entries.push_back("[" + name + "]");
             } else {
                 entries.push_back(name);
             }
         }
     } catch (const std::exception& e) {
-        entries.push_back("Ошибка доступа: " + std::string(e.what()));
+        entries.push_back("Access error: " + std::string(e.what()));
     }
 
-    // Сортируем для удобства (папки обычно выше, но тут простая сортировка)
     std::sort(entries.begin(), entries.end());
     return entries;
 }
 
+/// Run the terminal interface on the main thread. HID operations use one background job.
 static int interactive_interface(bool fullscreen = false) {
     using namespace ftxui;
 
     auto screen = fullscreen ? ScreenInteractive::Fullscreen() : ScreenInteractive::TerminalOutput();
 
-    // Переменная управления экраном: 0 - Главное меню, 1 - Настройки
     int active_tab = 0;
 
-    // Переменная для отслеживания состояния (какая кнопка нажата)
-    std::string status_message = "Выберите действие...";
+    std::string status_message = "Select an action...";
 
-    // Переменная для хранения индекса выбранного устройства
     int device_selected = 0;
 
     // Keep the exact selection, including its HID path, across operations.
     std::optional<DeviceInfo> selected_device;
     const DeviceDescriptor* selected_descriptor = nullptr;
 
-    // Создаем два вектора для синхронизации имени и информации об устройстве
     std::vector<DeviceInfo> device_infos;
     std::vector<std::string> device_names;
 
-    // Путь к файлу конфига
     std::string selected_file_path = "";
 
-    // Ввод номера слоя для LED и точное количество слоёв для чтения.
-    std::string layer = "";
-    std::vector<std::string> read_layer_choices;
-    for (size_t i = 1; i <= default_read_layers; ++i) {
-        read_layer_choices.push_back(std::to_string(i));
+    LedSettings led_settings;
+    std::vector<std::string> led_layer_choices;
+    for (size_t i = 1; i <= max_supported_layers(); ++i) {
+        led_layer_choices.push_back(std::to_string(i));
     }
-    int read_layer_index = static_cast<int>(default_read_layers) - 1;
-    auto read_layers_selector = Toggle(
-        &read_layer_choices, &read_layer_index
-    );
-
-    // И другие настройки подсветки
-    int selected_color = 6; // По умолчанию: «Голубой»
-    int selected_mode = 0; // По умолчанию: «Выключена»
-    const std::vector<std::string> all_color_options = {
-        "Белый",
-        "Красный",
-        "Оранжевый",
-        "Желтый",
-        "Зеленый",
-        "Голубой",
-        "Синий",
-        "Фиолетовый",
-    };
-    std::vector<std::string> color_options = all_color_options;
-    int preferred_color = selected_color;
-    const std::vector<std::string> all_mode_options = {
-        "Выключена",
-        "Фон",
-        "Шок-1",
-        "Шок-2",
-        "Нажатие",
-    };
-    std::vector<std::string> mode_options = all_mode_options;
+    int led_layer_index = 0;
+    int led_column_focus = 0;
+    auto led_layer_selector = Toggle(&led_layer_choices, &led_layer_index);
 
     struct UiJobResult {
         OperationResult operation;
@@ -126,7 +102,7 @@ static int interactive_interface(bool fullscreen = false) {
         try {
             job.start(std::move(work), [&screen] { screen.PostEvent(Event::Custom); });
         } catch (const std::exception& e) {
-            status_message = std::string("Не удалось запустить операцию: ") + e.what();
+            status_message = std::string("Failed to start operation: ") + e.what();
             LOG_E("{}", status_message);
         }
     };
@@ -138,53 +114,51 @@ static int interactive_interface(bool fullscreen = false) {
             : "");
     };
 
-    // --- ЭКРАН 1: ГЛАВНОЕ МЕНЮ ---
-    auto btn_choose_dev = Button("Выбрать устройство", [&] {
-        status_message = "Пользователь нажал кнопку «Выбрать устройство».";
-        LOG_D("Пользователь нажал кнопку «Выбрать устройство».");
+    auto btn_choose_dev = Button("Select device", [&] {
+        status_message = "Device selection requested.";
+        LOG_D("Device selection requested.");
         start_job([](const ProgressCallback& progress) {
-            report_progress(progress, "Поиск устройств");
+            report_progress(progress, "Finding devices");
             std::map<DeviceInfo, std::string> devices;
-            auto result = run_device_operation("Ошибка поиска устройств", "Поиск завершён.", [&] {
+            auto result = run_device_operation("Device enumeration failed", "Device search complete.", [&] {
                 devices = DeviceFactory::enumerate_devices();
             });
-            if (result.ok && devices.empty()) result.message = "Поддерживаемые устройства не найдены.";
+            if (result.ok && devices.empty()) result.message = "No supported devices found.";
             return UiJobResult{result, result.ok ? std::optional{std::move(devices)} : std::nullopt};
         });
     });
-    auto btn_file = Button("Выбрать файл конфига", [&] {
+    auto btn_file = Button("Select config file", [&] {
         active_tab = 2;
-        status_message = "Пользователь нажал кнопку «Выбрать файл конфига».";
-        LOG_D("Пользователь нажал кнопку «Выбрать файл конфига».");
+        status_message = "Configuration file selection requested.";
+        LOG_D("Configuration file selection requested.");
     });
-    auto btn_read = Button("Прочитать конфиг", [&] {
-        LOG_D("Пользователь нажал кнопку «Прочитать конфиг».");
+    auto btn_read = Button("Read config", [&] {
+        LOG_D("Configuration read requested.");
         if (selected_descriptor && !selected_descriptor->capabilities.read_config) {
-            status_message = "Чтение конфигурации не поддерживается этим устройством.";
-            LOG_W("Чтение конфигурации не поддерживается этим устройством.");
+            status_message = "Configuration reading is not supported by this device.";
+            LOG_W("Configuration reading is not supported by this device.");
             return;
         }
         if (selected_device && !selected_file_path.empty()) {
-            start_job([device = *selected_device, file = selected_file_path,
-                       layers = static_cast<size_t>(read_layer_index + 1)](const ProgressCallback& progress) {
+            start_job([device = *selected_device, file = selected_file_path](const ProgressCallback& progress) {
                 return UiJobResult{read_device_config_result(device.vendor_id, device.product_id,
-                    file, device.path, device.serial_number, layers, progress), std::nullopt};
+                    file, device.path, device.serial_number, progress), std::nullopt};
             });
         } else {
             if (!selected_device) {
-                LOG_W("Устройство не выбрано!");
-                status_message = "Выберите устройство!";
+                LOG_W("No device selected.");
+                status_message = "Select a device first.";
             } else {
-                LOG_W("Конфиг не выбран!");
-                status_message = "Выберите конфиг!";
+                LOG_W("No configuration file selected.");
+                status_message = "Select a configuration file first.";
             }
         }
     });
-    auto btn_write = Button("Записать конфиг", [&] {
-        LOG_D("Пользователь нажал кнопку «Записать конфиг».");
+    auto btn_write = Button("Write config", [&] {
+        LOG_D("Configuration write requested.");
         if (selected_descriptor && !selected_descriptor->capabilities.write_config) {
-            status_message = "Запись конфигурации не поддерживается этим устройством.";
-            LOG_W("Запись конфигурации не поддерживается этим устройством.");
+            status_message = "Configuration writing is not supported by this device.";
+            LOG_W("Configuration writing is not supported by this device.");
             return;
         }
         if (selected_device && !selected_file_path.empty()) {
@@ -194,59 +168,35 @@ static int interactive_interface(bool fullscreen = false) {
             });
         } else {
             if (!selected_device) {
-                LOG_W("Устройство не выбрано!");
-                status_message = "Выберите устройство!";
+                LOG_W("No device selected.");
+                status_message = "Select a device first.";
             } else {
-                LOG_W("Конфиг не выбран!");
-                status_message = "Выберите конфиг!";
+                LOG_W("No configuration file selected.");
+                status_message = "Select a configuration file first.";
             }
         }
     });
-    auto btn_led_settings = Button("Настройки подсветки", [&] {
-        if (selected_descriptor && !selected_descriptor->capabilities.led) {
-            status_message = "Настройка подсветки не поддерживается этим устройством.";
-            return;
-        }
-        active_tab = 3;
-        status_message = "Пользователь нажал кнопку «Настройки подсветки».";
-        LOG_D("Пользователь нажал кнопку «Настройки подсветки».");
-    });
-    auto btn_program_led = Button("Запрограммировать подсветку", [&] {
-        status_message = "Пользователь нажал кнопку «Запрограммировать подсветку».";
-        LOG_D("Пользователь нажал кнопку «Запрограммировать подсветку».");
-        if (selected_descriptor && !selected_descriptor->capabilities.led) {
-            status_message = "Управление подсветкой не поддерживается этим устройством.";
-            return;
-        }
+    auto btn_led_settings = Button("LED settings", [&] {
         if (!selected_device) {
-            status_message = "Выберите устройство!";
-            LOG_W("{}", status_message);
+            status_message = "Select a device first.";
             return;
         }
-        try {
-            const auto max_layers = selected_descriptor
-                ? selected_descriptor->capabilities.max_layers : default_read_layers;
-            const auto layer_num = parse_layer_number(layer, max_layers);
-            const auto color = magic_enum::enum_cast<LedColor>(selected_color);
-            const auto mode = magic_enum::enum_cast<LedMode>(selected_mode);
-            if (!color || !mode) throw std::runtime_error("Некорректный режим или цвет подсветки.");
-            start_job([device = *selected_device, layer_num, mode = *mode, color = *color]
-                      (const ProgressCallback& progress) {
-                return UiJobResult{program_led_result(device.vendor_id, device.product_id,
-                    layer_num, mode, color, device.path, device.serial_number, progress), std::nullopt};
-            });
-        } catch (const std::exception& e) {
-            status_message = e.what();
-            LOG_E("{}", status_message);
+        if (!selected_descriptor || !selected_descriptor->capabilities.led) {
+            status_message = "LED programming is not supported by this device.";
+            return;
         }
+        led_column_focus = 0;
+        active_tab = 3;
+        status_message = "Select LED settings.";
+        led_layer_selector->TakeFocus();
     });
-    auto btn_logs = Button("Логи", [&] {
+    auto btn_logs = Button("Logs", [&] {
         active_tab = 4;
-        status_message = "Пользователь нажал кнопку «Логи».";
-        LOG_D("Пользователь нажал кнопку «Логи».");
+        status_message = "Log viewer opened.";
+        LOG_D("Log viewer opened.");
     });
-    auto btn_exit = Button("Выход", [&] {
-        LOG_D("Пользователь нажал кнопку «Выход».");
+    auto btn_exit = Button("Exit", [&] {
+        LOG_D("Exit requested.");
         screen.ExitLoopClosure()();
     });
 
@@ -260,23 +210,17 @@ static int interactive_interface(bool fullscreen = false) {
         btn_write,
     });
 
-    auto menu_container_led = Container::Horizontal({
-        btn_led_settings,
-        btn_program_led,
-    });
-
     auto menu_container = Container::Vertical({
         menu_container_device_file,
-        read_layers_selector,
         menu_container_read_write,
-        menu_container_led,
+        btn_led_settings,
         btn_logs,
         btn_exit,
     });
 
     auto menu_renderer = Renderer(menu_container, [&] {
         return vbox({
-            text("=== ГЛАВНОЕ МЕНЮ ===") | bold | color(Color::Blue) | center,
+            text("MAIN MENU") | bold | color(Color::Blue) | center,
             separator(),
             vbox({
                 hbox({
@@ -284,17 +228,10 @@ static int interactive_interface(bool fullscreen = false) {
                     btn_file->Render() | flex,
                 }),
                 hbox({
-                    text("Слоёв для чтения: ") | flex,
-                    read_layers_selector->Render() | flex,
-                }),
-                hbox({
                     btn_read->Render() | flex,
                     btn_write->Render() | flex,
                 }),
-                hbox({
-                    btn_led_settings->Render() | flex,
-                    btn_program_led->Render() | flex,
-                }),
+                btn_led_settings->Render(),
                 btn_logs->Render(),
                 btn_exit->Render(),
             }) | center,
@@ -304,69 +241,54 @@ static int interactive_interface(bool fullscreen = false) {
         }) | border;
     });
 
-    // --- ЭКРАН 2: МЕНЮ ВЫБОРА УСТРОЙСТВА ---
     MenuOption devices_option;
-    devices_option.on_enter = [&] { // Закрыть меню при нажатии Enter
+    devices_option.on_enter = [&] {
         active_tab = 0;
-        status_message = "Вы вернулись в главное меню. Выберите действие...";
+        status_message = "Select an action...";
         if (device_selected < 0 || static_cast<size_t>(device_selected) >= device_infos.size()) {
-            status_message = "Нет выбранного HID-интерфейса.";
+            status_message = "No HID interface selected.";
             return;
         }
         const auto& candidate = device_infos[device_selected];
         const auto* descriptor = find_device_descriptor(candidate.vendor_id, candidate.product_id);
         if (!descriptor) {
-            status_message = "Неизвестная модель устройства.";
+            status_message = "Unknown device model.";
             return;
-        }
-        if (!selected_descriptor || selected_descriptor->capabilities.led_color) {
-            preferred_color = selected_color;
         }
         selected_device = candidate;
         selected_descriptor = descriptor;
         const auto& caps = descriptor->capabilities;
-
-        read_layer_choices.clear();
+        led_settings.set_capabilities(caps);
+        led_layer_choices.clear();
         for (size_t i = 1; i <= caps.max_layers; ++i) {
-            read_layer_choices.push_back(std::to_string(i));
+            led_layer_choices.push_back(std::to_string(i));
         }
-        read_layer_index = std::clamp(read_layer_index, 0, static_cast<int>(read_layer_choices.size()) - 1);
+        led_layer_index = led_settings.clamp_layer_index(led_layer_index);
 
-        mode_options = all_mode_options;
-        mode_options.resize(std::min(mode_options.size(),
-            static_cast<size_t>(caps.max_native_led_mode) + 1));
-        selected_mode = std::clamp(selected_mode, 0, static_cast<int>(mode_options.size()) - 1);
-
-        color_options = caps.led_color ? all_color_options
-                                       : std::vector<std::string>{"Не поддерживается"};
-        selected_color = caps.led_color ? std::clamp(preferred_color, 0,
-            static_cast<int>(color_options.size()) - 1) : 0;
-
-        status_message = "Выбрано устройство " + std::string(descriptor->name) + ".";
+        status_message = "Selected device " + std::string(descriptor->name) + ".";
         if (!caps.read_config) {
-            status_message += " Чтение конфигурации не поддерживается.";
+            status_message += " Configuration reading is not supported.";
         }
-        LOG_D("Пользователь выбрал устройство {}.", device_names[device_selected].c_str());
+        LOG_D("Selected device {}.", device_names[device_selected].c_str());
     };
-    // Передаем вектор строк отображения
+
     auto devices_menu = Menu(&device_names, &device_selected, devices_option);
-    auto btn_back_devices = Button("Вернуться в меню", [&]() {
+    auto btn_back_devices = Button("Back", [&]() {
         active_tab = 0;
-        status_message = "Вы вернулись в главное меню. Выберите действие...";
-        LOG_D("Пользователь нажал кнопку «Вернуться в меню».");
+        status_message = "Select an action...";
+        LOG_D("Returned to main menu.");
     });
-    // Объединяем меню и кнопку в вертикальный контейнер
-    // Это позволяет перемещаться между ними с помощью стрелок (Вверх/Вниз)
+
     auto devices_container = Container::Vertical({
         devices_menu,
         btn_back_devices,
     });
-    // Отрисовка интерфейса (Renderer)
+
     auto devices_renderer = Renderer(devices_container, [&] {
         return vbox({
-            text("=== УСТРОЙСТВА ===") | bold | color(Color::Blue) | center,
+            text("DEVICES") | bold | color(Color::Blue) | center,
             separator(),
-            //window(text(" Список устройств "), devices_menu->Render()),
+
             devices_menu->Render(),
             filler(),
             btn_back_devices->Render() | center,
@@ -375,95 +297,81 @@ static int interactive_interface(bool fullscreen = false) {
         }) | border;
     });
 
-    // --- ЭКРАН 3: ВЫБОР ФАЙЛА ---
-    fs::path current_path = fs::current_path(); // Начинаем с текущей директории
+    fs::path current_path = fs::current_path();
     std::vector<std::string> dir_contents_menu_entries = get_directory_contents(current_path);
     int file_selected = 0;
-    std::string new_file_name = ""; // Переменная для хранения имени нового файла
+    std::string new_file_name = "";
 
-    // 1. Компонент меню для выбора существующих файлов
     MenuOption file_select_option;
-    // Определяем действие при нажатии Enter
+
     file_select_option.on_enter = [&] {
-        if (dir_contents_menu_entries.empty() || file_selected >= dir_contents_menu_entries.size()) return;
+        if (dir_contents_menu_entries.empty() || file_selected < 0 || static_cast<size_t>(file_selected) >= dir_contents_menu_entries.size()) return;
 
         std::string chosen = dir_contents_menu_entries[file_selected];
 
-        if (chosen == ".. [Вверх]") {
+        if (chosen == ".. [Up]") {
             current_path = current_path.parent_path();
             file_selected = 0;
         } else if (chosen.front() == '[' && chosen.back() == ']') {
-            // Это папка, переходим внутрь
+
             std::string dir_name = chosen.substr(1, chosen.size() - 2);
             current_path /= dir_name;
             file_selected = 0;
         } else {
-            // Это файл, фиксируем выбор и выходим
+
             selected_file_path = (current_path / chosen).string();
             active_tab = 0;
-            status_message = std::format("Пользователь выбрал файл «{}».", chosen);
+            status_message = std::format("Selected file \"{}\".", chosen);
             LOG_D("{}", status_message);
             return;
         }
 
-        // Обновляем список файлов для новой директории
         dir_contents_menu_entries = get_directory_contents(current_path);
     };
     auto file_select_menu = Menu(&dir_contents_menu_entries, &file_selected, file_select_option);
 
-    // 2. Компонент ввода для создания нового файла
-    InputOption input_option;
-    input_option.on_enter = [&] {
+    auto select_new_file = [&] {
         if (!new_file_name.empty()) {
             selected_file_path = (current_path / new_file_name).string();
             active_tab = 0;
+            status_message = "Selected file: " + selected_file_path;
+            LOG_D("{}", status_message);
         }
     };
-    auto file_input = Input(&new_file_name, "Введите имя нового файла...", input_option);
+    InputOption input_option;
+    input_option.on_enter = select_new_file;
+    auto file_input = Input(&new_file_name, "Enter new file name...", input_option);
 
-    // 3. Кнопка подтверждения создания файла
-    auto create_button = Button("Создать", [&] {
-        if (!new_file_name.empty()) {
-            selected_file_path = (current_path / new_file_name).string();
-            active_tab = 0;
-        }
-    });
+    auto create_button = Button("Select", select_new_file);
 
-    // Объединяем ввод и кнопку в горизонтальный блок
     auto input_container = Container::Horizontal({file_input, create_button});
 
-    // Объединяем меню навигации и блок ввода вертикально, чтобы между ними можно было переключаться по Tab/стрелочкам
     auto file_select_and_create_container = Container::Vertical({file_select_menu, input_container});
-    
-    // Кнопка возврата в предыдущее меню
-    auto btn_back_file_select = Button("Вернуться в меню", [&] {
+
+    auto btn_back_file_select = Button("Back", [&] {
         active_tab = 0;
-        status_message = "Вы вернулись в главное меню. Выберите действие...";
-        LOG_D("Пользователь нажал кнопку «Вернуться в меню».");
+        status_message = "Select an action...";
+        LOG_D("Returned to main menu.");
     });
 
-    // Объединяем все в вертикальный контейнер
-    // Это позволяет перемещаться между элементами с помощью стрелок (Вверх/Вниз)
     auto file_select_main_container = Container::Vertical({
         file_select_and_create_container,
         btn_back_file_select,
     });
-    // Отрисовка интерфейса
+
     auto file_select_renderer = Renderer(file_select_main_container, [&] {
         return vbox({
-            text(" Выбор или создание файла ") | bold | color(Color::Blue),
-            text(" Текущий путь: " + current_path.string()) | dim,
+            text(" SELECT CONFIGURATION FILE ") | bold | color(Color::Blue),
+            text(" Current path: " + current_path.string()) | dim,
             separator(),
-            
-            // Список файлов
-            text(" Существующие файлы и папки:") | bold,
+
+            text(" Existing files and directories:") | bold,
             file_select_menu->Render() | frame | vscroll_indicator | size(HEIGHT, LESS_THAN, 12),
             separator(),
-            
-            // Поле для нового файла
-            text(" Или создайте новый файл в этой папке:") | bold,
+
+            text(" Or enter a new file name in this directory:") | bold,
             hbox({
-                text(" Имя файла: "),
+                text(" File name: "),
                 file_input->Render() | border | flex,
                 filler(),
                 create_button->Render()
@@ -472,134 +380,162 @@ static int interactive_interface(bool fullscreen = false) {
             btn_back_file_select->Render() | center,
             separator(),
             
-            text(" Навигация: Tab / Стрелочки для перемещения между блоками. Enter для подтверждения.") | color(Color::Green)
+            text(" Tab / arrow keys to navigate, Enter to confirm.") | color(Color::Green)
         }) | border;
     });
 
-    // --- ЭКРАН 4: НАСТРОЙКИ ПОДСВЕТКИ ---
-    // 2. Компонент ввода для выбора слоя
-    InputOption layer_input_option;
-    auto layer_input = Input(&layer, "Введите номер слоя...", layer_input_option);
-    
-    // Радиокнопки (выбор одного цвета из списка)
-    int last_color = selected_color;
-    // Настройка радиокнопок с ведением лога
-    auto radio_color = Radiobox(&color_options, &selected_color);
-    auto radio_color_with_log = CatchEvent(radio_color, [&](Event event) {
-        // Игнорируем перемещение мыши
-        if (event.is_mouse() && event.mouse().motion == Mouse::Moved) {
-            return false;
-        }
-        if (selected_color != last_color &&
-            selected_color >= 0 && static_cast<size_t>(selected_color) < color_options.size() &&
-            ((event == Event::Return || event == Event::Character(' ') || event.is_mouse()))) {
-            LOG_D("Цвет изменен на: {}", color_options[selected_color]);
-            last_color = selected_color; // Обновляем предыдущее состояние
-        }
-        return false;
-    });
+    // LED settings. Each radio entry has a dynamic focusability predicate.
+    Components mode_entries, left_color_entries, right_color_entries;
+    for (const auto option : led_mode_options) {
+        mode_entries.push_back(std::make_shared<LedRadioEntry>(
+            std::string(option.label),
+            [&, option] { return led_settings.mode_enabled(option.value); },
+            [&, option] { return led_settings.mode() == option.value; },
+            [&, option] {
+                if (led_settings.select_mode(option.value)) {
+                    LOG_D("LED mode selected: {}", option.label);
+                }
+            }));
+    }
+    for (size_t index = 0; index < led_color_options.size(); ++index) {
+        const auto option = led_color_options[index];
+        auto entry = std::make_shared<LedRadioEntry>(
+            std::string(option.label),
+            [&, option] { return led_settings.color_enabled(option.value); },
+            [&, option] { return led_settings.color() == option.value; },
+            [&, option] {
+                if (led_settings.select_color(option.value)) {
+                    LOG_D("LED color selected: {}", option.label);
+                }
+            });
+        // Both columns use the same LedSettings::color() selection.
+        (index < 4 ? left_color_entries : right_color_entries).push_back(std::move(entry));
+    }
 
-    // Радиокнопки (выбор одного режима подсветки из списка)
-    int last_mode = selected_mode;
-    // Настройка радиокнопок с ведением лога
-    auto radio_mode = Radiobox(&mode_options, &selected_mode);
-    auto radio_mode_with_log = CatchEvent(radio_mode, [&](Event event) {
-        // Игнорируем перемещение мыши
-        if (event.is_mouse() && event.mouse().motion == Mouse::Moved) {
-            return false;
-        }
-        if (selected_mode != last_mode &&
-            selected_mode >= 0 && static_cast<size_t>(selected_mode) < mode_options.size() &&
-            ((event == Event::Return || event == Event::Character(' ') || event.is_mouse()))) {
-            LOG_D("Режим подсветки изменен на: {}", mode_options[selected_mode]);
-            last_mode = selected_mode; // Обновляем предыдущее состояние
-        }
-        return false;
-    });
+    int mode_focus = 0;
+    int left_color_focus = 0;
+    int right_color_focus = 0;
+    auto mode_column = Container::Vertical(mode_entries, &mode_focus);
+    auto left_color_column = Container::Vertical(left_color_entries, &left_color_focus);
+    auto right_color_column = Container::Vertical(right_color_entries, &right_color_focus);
+    auto led_columns = Container::Horizontal({mode_column, left_color_column, right_color_column}, &led_column_focus);
 
-    auto btn_back_settings = Button("Вернуться в меню", [&] {
+    auto btn_program_led = Button("Program LEDs", [&] {
+        if (!selected_device || !selected_descriptor || !selected_descriptor->capabilities.led) {
+            status_message = "Select a device supporting LED programming.";
+            LOG_W("{}", status_message);
+            return;
+        }
+        try {
+            const auto layer = led_settings.layer_for_index(led_layer_index);
+            const auto mode = led_settings.mode();
+            const auto color = led_settings.color_for_programming();
+            if (!led_settings.mode_enabled(mode)) {
+                throw std::runtime_error("Selected LED mode is not supported.");
+            }
+            // The color is irrelevant to Off and colorless devices. The
+            // protocol still receives its existing normal mode/color encoding.
+            start_job([device = *selected_device, layer, mode, color](const ProgressCallback& progress) {
+                return UiJobResult{program_led_result(device.vendor_id, device.product_id,
+                    layer, mode, color, device.path, device.serial_number, progress), std::nullopt};
+            });
+        } catch (const std::exception& e) {
+            status_message = e.what();
+            LOG_E("{}", status_message);
+        }
+    });
+    auto btn_back_settings = Button("Back", [&] {
         active_tab = 0;
-        status_message = "Вы вернулись в главное меню. Выберите действие...";
-        LOG_D("Пользователь нажал кнопку «Вернуться в меню».");
+        status_message = "Select an action.";
     });
-    
+
+    auto led_buttons = Container::Horizontal({btn_program_led, btn_back_settings});
     auto settings_container = Container::Vertical({
-        // ВАЖНО: помещаем обёрнутые компоненты (*_with_log) в контейнер.
-        layer_input,
-        radio_color_with_log,
-        radio_mode_with_log,
-        btn_back_settings,
+        led_layer_selector,
+        led_columns,
+        led_buttons,
     });
 
-    auto settings_renderer = Renderer(settings_container, [&] {
+    Components led_focus_order{led_layer_selector};
+    for (const auto* entries : {&mode_entries, &left_color_entries, &right_color_entries}) {
+        led_focus_order.insert(led_focus_order.end(), entries->begin(), entries->end());
+    }
+    led_focus_order.push_back(btn_program_led);
+    led_focus_order.push_back(btn_back_settings);
+    auto settings_navigation = CatchEvent(settings_container, [&](Event event) {
+        return navigate_led_tab(led_focus_order, event);
+    });
+
+    // Keep headings, all eight colors and all five modes visible regardless
+    // of availability. Only the enabled options can receive focus.
+    auto settings_renderer = Renderer(settings_navigation, [&] {
+        normalize_led_focus(mode_entries, mode_focus);
+        normalize_led_focus(left_color_entries, left_color_focus);
+        normalize_led_focus(right_color_entries, right_color_focus);
+        if (led_column_focus != 0 &&
+            !left_color_column->Focusable() && !right_color_column->Focusable()) {
+            led_column_focus = 0;
+        }
         return vbox({
-            text("=== НАСТРОЙКИ ПОДСВЕТКИ ===") | bold | color(Color::Yellow) | center,
+            text("LED SETTINGS") | bold | color(Color::Yellow) | center,
             separator(),
-
-            text("Номер слоя:") | bold,
-            layer_input->Render(),
+            hbox({text("Layer: ") | bold, led_layer_selector->Render() | center}),
             separator(),
-
-            text("Цвет подсветки:") | bold,
-            radio_color_with_log->Render(),
+            render_led_option_columns(mode_column, left_color_column, right_color_column),
             separator(),
-                        
-            text("Режим подсветки:") | bold,
-            radio_mode_with_log->Render(),
-            separator(),
-
+            hbox({
+                btn_program_led->Render(),
+                text("  "),
+                btn_back_settings->Render(),
+            }) | center,
             filler(),
-            btn_back_settings->Render() | center,
             separator(),
             paragraph(visible_status()) | color(Color::Green) | center,
         }) | border;
     });
 
-    // --- ЭКРАН 5: МЕНЮ ЛОГОВ ---
-    // Фильтрация логов в интерфейсе
-    int selected_filter = 1; // 0 - Все, 1 - Информация и выше, 2 - Предупреждения и ошибки
+    int selected_filter = 1;
     int last_selected_filter = selected_filter;
     std::vector<std::string> filter_options = {
-        " Все логи ",
-        " Информационные и выше ",
-        " Предупреждения/ошибки "
+        " All logs ",
+        " Info and above ",
+        " Warnings / errors "
     };
 
-    int current_scroll_index = -1;  // -1 означает "Автоскролл включен (смотрим самый низ)"
-    bool auto_scroll = true;        // Флаг следования за новыми логами
+    int current_scroll_index = -1;
+    bool auto_scroll = true;
     int last_known_size = 0; 
 
     auto log_filter_selector = Radiobox(&filter_options, &selected_filter);
     auto log_filter_selector_with_event = CatchEvent(log_filter_selector, [&](Event event) {
-        // Игнорируем перемещение мыши
+
         if (event.is_mouse() && event.mouse().motion == Mouse::Moved) {
             return false;
         }
         if (selected_filter != last_selected_filter &&
             ((event == Event::Return || event == Event::Character(' ') || event.is_mouse()))) {
-            LOG_D("Режим отображения логов изменен на: {}", filter_options[selected_filter]);
-            last_selected_filter = selected_filter; // Обновляем предыдущее состояние
+            LOG_D("Log filter changed to: {}", filter_options[selected_filter]);
+            last_selected_filter = selected_filter;
 
-            current_scroll_index = -1; // Сброс автоскролла
+            current_scroll_index = -1;
             auto_scroll = true;
             last_known_size = 0; 
         }
         return false;
     });
 
-    auto btn_back_logs = Button("Вернуться в меню", [&] {
+    auto btn_back_logs = Button("Back", [&] {
         active_tab = 0;
-        status_message = "Вы вернулись в главное меню. Выберите действие...";
-        LOG_D("Пользователь нажал кнопку «Вернуться в меню».");
+        status_message = "Select an action...";
+        LOG_D("Returned to main menu.");
     });
     
     auto log_viewer_renderer = Renderer([&] {
-        // Создаём контейнер для элементов интерфейса FTXUI
+
         Elements log_elements;
-        // Временный вектор отфильтрованных логов, чтобы корректно определить нужный и установить на него фокус.
+
         std::vector<LogEntry> filtered_lines;
-        
-        // Безопасно копируем строки из глобального вектора под защитой мьютекса.
+
         {
             std::lock_guard<std::mutex> lock(_cached_log_statements_mutex);
 
@@ -610,45 +546,41 @@ static int interactive_interface(bool fullscreen = false) {
             }
         }
 
-        // Отслеживаем появление новых логов
         int current_size = (int)filtered_lines.size();
         if (current_size != last_known_size) {
             last_known_size = current_size;
             if (auto_scroll) {
-                current_scroll_index = current_size - 1; // Следим за хвостом
+                current_scroll_index = current_size - 1;
             }
         }
 
         if (!filtered_lines.empty()) {
-            // Отображаем все логи как обычный текст.
+
             for (size_t i = 0; i < current_size; ++i) {
                 const auto& entry = filtered_lines[i];
                 if (i == current_scroll_index && current_scroll_index != -1) {
-                    // Оборачиваем каждую строку в TUI-компонент `text()`.
+
                     log_elements.push_back(text(entry.text) | get_ftxui_log_color(entry.level) | focus);
                 } else {
                     log_elements.push_back(text(entry.text) | get_ftxui_log_color(entry.level));
                 }
             }
         } else {
-            log_elements.push_back(text("Нет логов, соответствующих фильтру...") | dim);
+            log_elements.push_back(text("No log entries match the filter...") | dim);
         }
 
-    // 4. Оборачиваем ваш vbox в декораторы скролла
-    return vbox(std::move(log_elements)) 
-           | vscroll_indicator 
-           | frame 
-           | size(HEIGHT, LESS_THAN, 15) // Ограничиваем высоту, чтобы скролл работал
-           | border;
+        return vbox(std::move(log_elements))
+               | vscroll_indicator
+               | frame
+               | size(HEIGHT, LESS_THAN, 15)
+               | border;
     });
 
-    // Оборачиваем log_viewer_renderer в CatchEvent
     auto interactive_log_viewer = CatchEvent(log_viewer_renderer, [&](Event event) {
-        // 1. Проверяем, является ли событие действием мыши
-        if (event.is_mouse()) {
-            auto mouse_event = event.mouse(); // Получаем структуру Mouse
 
-            // 2. Проверяем конкретную кнопку скролла
+        if (event.is_mouse()) {
+            auto mouse_event = event.mouse();
+
             if (mouse_event.button == Mouse::WheelUp) {
                 auto_scroll = false;
                 if (current_scroll_index > 0) current_scroll_index--;
@@ -665,7 +597,6 @@ static int interactive_interface(bool fullscreen = false) {
             }
         }
 
-        // 3. Клавиатура проверяется стандартно через прямое сравнение:
         if (event == Event::ArrowUp) {
             auto_scroll = false;
             if (current_scroll_index > 0) current_scroll_index--;
@@ -696,11 +627,11 @@ static int interactive_interface(bool fullscreen = false) {
     });
 
     auto interactive_log_viewer_renderer = Renderer(logs_container, [&] {
-        // Возвращаем графический блок с логами.
+
         return vbox({
-            text("=== СПИСОК ЛОГОВ ===") | bold | color(Color::Blue) | center,
+            text("LOGS") | bold | color(Color::Blue) | center,
             hbox({
-                text(" Фильтр: ") | bold | center,
+                text(" Filter: ") | bold | center,
                 log_filter_selector->Render()
             }),
             separator(),
@@ -712,15 +643,12 @@ static int interactive_interface(bool fullscreen = false) {
         }) | border;
     });
 
-    // --- ОБЪЕДИНЕНИЕ ЭКРАНОВ С ПОМОЩЬЮ ВКЛАДОК ---
-    // Контейнер отслеживает переменную active_tab и отображает соответствующий Renderer.
     auto main_tabs = Container::Tab(
         {menu_renderer, devices_renderer, file_select_renderer, settings_renderer, interactive_log_viewer_renderer}, 
         &active_tab
     );
 
-    // Запуск приложения
-    auto guarded_tabs = CatchEvent(main_tabs, [&](Event event) {
+    auto guarded_tabs = CatchEvent(main_tabs, [&](Event) {
         if (!job.running()) return false;
         try {
             if (auto result = job.take_ready()) {
@@ -737,7 +665,7 @@ static int interactive_interface(bool fullscreen = false) {
                 }
             }
         } catch (const std::exception& e) {
-            status_message = std::string("Ошибка фоновой операции: ") + e.what();
+            status_message = std::string("Background operation failed: ") + e.what();
             LOG_E("{}", status_message);
         }
         // Never allow another action (or changing the target) during a HID operation.
@@ -746,7 +674,7 @@ static int interactive_interface(bool fullscreen = false) {
     });
     screen.Loop(guarded_tabs);
 
-    LOG_D("Приложение завершило работу.");
+    LOG_D("Application exited.");
     return 0;
 }
 
@@ -779,9 +707,7 @@ int InteractiveModeCommand::execute()
         std::move(new_settings)
     );
 
-    LOG_D("Выбран интерактивный режим.");
-
-    // Реальная логика status...
+    LOG_D("Interactive mode selected.");
 
     return interactive_interface(fullscreen_);
 }

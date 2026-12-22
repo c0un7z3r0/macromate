@@ -20,7 +20,7 @@
 #include "logger.hpp"
 #include "magic_enum/magic_enum.hpp"
 
-// Перечисление для типов сабтокенов
+/// Types of macro subtokens.
 enum class KeyConfigSubObjectType : uint8_t {
     UNKNOWN_TYPE,
     MODIFIER,
@@ -32,30 +32,31 @@ enum class KeyConfigSubObjectType : uint8_t {
     KEYBOARD
 };
 
-// Структура, хранящая результат классификации сабтокенов
+/// Classified macro subtoken.
 struct KeyConfigSubObject {
     KeyConfigSubObjectType type = KeyConfigSubObjectType::UNKNOWN_TYPE;
-    uint8_t keyboard = 0;    // Если клавиатура - тут клавиша
-    uint16_t multimedia = 0; // Или тут
-    uint8_t modifier = 0;    // Модификатор Ctrl, Alt, итд
-    uint8_t click_codes = 0; // В случае событий drag и click - здесь клавиши
-    int num1 = 0;            // Для координат drag, move и значения wheel
-    int num2 = 0;            // Для второй координаты drag и move
+    uint8_t keyboard = 0;    // Keyboard usage code
+    uint16_t multimedia = 0; // Consumer usage code
+    uint8_t modifier = 0;    // Keyboard modifier mask
+    uint8_t click_codes = 0; // Mouse button mask for click and drag
+    int num1 = 0;            // X coordinate or wheel delta
+    int num2 = 0;            // Y coordinate for drag and move
 
+    /// Merge compatible chord subtokens; return nonzero for incompatible input.
     int merge(KeyConfigSubObject& merge_with) {
         uint8_t type_switch = 0;
         type_switch += (type > KeyConfigSubObjectType::MODIFIER) ? 1 : 0;
         type_switch += (merge_with.type > KeyConfigSubObjectType::MODIFIER) ? 1 : 0;
-        // Оба - не модификаторы
+        // Two non-modifier actions cannot form one chord.
         if (type_switch > 1) {
-            LOG_D("Мерж невозможен, субтокены несовместимы: {} и {}", magic_enum::enum_name(type), magic_enum::enum_name(merge_with.type));
+            LOG_D("Cannot merge incompatible subtokens: {} and {}", magic_enum::enum_name(type), magic_enum::enum_name(merge_with.type));
             return 1;
         }
-        // Один - модификатор, второй - нет
+        // Merge a modifier with a non-modifier action.
         if (type_switch == 1) {
-            // Модификаторы мержим в любом случае
+            // Combine modifier masks.
             modifier |= merge_with.modifier;
-            // Далее, если у другого сабтокена более высокий "приоритет"
+            // Copy the non-modifier action when it comes from the other subtoken.
             if (merge_with.type > KeyConfigSubObjectType::MODIFIER) {
                 type = merge_with.type;
                 keyboard = merge_with.keyboard;
@@ -64,16 +65,16 @@ struct KeyConfigSubObject {
                 num1 = merge_with.num1;
                 num2 = merge_with.num2;
             }
-            // В противном случае - у нашего более высокий
+            // Otherwise keep the existing action.
         } else {
-            // Случай, когда оба сабтокена - модификаторы или пустые
-            // Мержим модификаторы
+            // Both subtokens are modifiers or empty.
+            // Combine modifier masks.
             modifier |= merge_with.modifier;
-            // А других вариантов нет
+            // A modifier-only chord is valid.
             if (modifier > 0) {
                 type = KeyConfigSubObjectType::MODIFIER;
             } else {
-                LOG_D("Мерж невозможен, оба субтокена пустые");
+                LOG_D("Cannot merge two empty subtokens");
                 return 1;
             }
         }
@@ -84,11 +85,11 @@ struct KeyConfigSubObject {
 
 using KeyConfigSubObjectVector = std::vector<KeyConfigSubObject>;
 
-// Структура, хранящая токены и величину задержки нажатия клавиш
+/// Parsed binding and inter-step delay.
 struct KeyConfigObject {
     uint8_t key_id = 0;
     bool success = false;
-    int delay = 0; // 0 по умолчанию, если delay отсутствует
+    int delay = 0; // Zero when no delay is specified
     KeyConfigSubObjectVector keys;
 };
 
@@ -100,24 +101,24 @@ inline bool is_keyboard_action(KeyConfigSubObjectType type) {
     return type == KeyConfigSubObjectType::KEYBOARD || type == KeyConfigSubObjectType::MODIFIER;
 }
 
-// Общие проверки перед записью в поля HID-пакета, в том числе при
-// прямом вызове кодировщика без текстового парсера.
+/// Validate HID field ranges, including direct calls to the encoder
+/// that bypass the text parser.
 inline void validate_key_config(const KeyConfigObject& object, uint8_t layer,
                                 const DeviceCapabilities& capabilities) {
     if (!capabilities.write_config) {
-        throw std::runtime_error("Запись конфигурации не поддерживается устройством.");
+        throw std::runtime_error("Configuration writing is not supported by this device.");
     }
     if (layer == 0 || layer > capabilities.max_layers || object.key_id == 0) {
-        throw std::runtime_error("Недопустимый номер слоя или клавиши.");
+        throw std::runtime_error("Invalid layer or key ID.");
     }
     if (object.keys.empty() || object.keys.size() > capabilities.max_macro_length) {
-        throw std::runtime_error("Недопустимая длина последовательности макроса.");
+        throw std::runtime_error("Invalid macro sequence length.");
     }
     if (object.delay < 0 || object.delay > std::numeric_limits<uint16_t>::max()) {
-        throw std::runtime_error("Задержка макроса должна быть в диапазоне 0..65535 мс.");
+        throw std::runtime_error("Macro delay must be in the range 0..65535 ms.");
     }
     if (object.delay != 0 && !capabilities.macro_delay) {
-        throw std::runtime_error("Запись задержки макроса не поддерживается устройством.");
+        throw std::runtime_error("Macro delay is not supported by this device.");
     }
     const auto fits_byte = [](int value) {
         return value >= std::numeric_limits<int8_t>::min() &&
@@ -128,47 +129,51 @@ inline void validate_key_config(const KeyConfigObject& object, uint8_t layer,
         case KeyConfigSubObjectType::MODIFIER:
         case KeyConfigSubObjectType::KEYBOARD:
             if (!capabilities.keyboard) {
-                throw std::runtime_error("Клавиатурные макросы не поддерживаются устройством.");
+                throw std::runtime_error("Keyboard macros are not supported by this device.");
             }
             break;
         case KeyConfigSubObjectType::MULTIMEDIA:
             if (!capabilities.multimedia) {
-                throw std::runtime_error("Мультимедийные команды не поддерживаются устройством.");
+                throw std::runtime_error("Multimedia commands are not supported by this device.");
             }
             break;
         case KeyConfigSubObjectType::CLICK:
             if (!capabilities.mouse) {
-                throw std::runtime_error("Команды мыши не поддерживаются устройством.");
+                throw std::runtime_error("Mouse commands are not supported by this device.");
             }
             break;
         case KeyConfigSubObjectType::MOVE:
         case KeyConfigSubObjectType::DRAG:
             if (!fits_byte(key.num2)) {
-                throw std::runtime_error("Координата мыши выходит за пределы int8_t.");
+                throw std::runtime_error("Mouse coordinate is outside the int8_t range.");
             }
             [[fallthrough]];
         case KeyConfigSubObjectType::WHEEL:
             if (!capabilities.mouse) {
-                throw std::runtime_error("Команды мыши не поддерживаются устройством.");
+                throw std::runtime_error("Mouse commands are not supported by this device.");
             }
             if (!fits_byte(key.num1)) {
-                throw std::runtime_error("Значение мыши выходит за пределы int8_t.");
+                throw std::runtime_error("Mouse value is outside the int8_t range.");
             }
             break;
         default:
-            throw std::runtime_error("Неизвестный тип команды макроса.");
+            throw std::runtime_error("Unknown macro action type.");
         }
     }
 }
 
 
+/// Parse the textual configuration grammar and map logical controls to HID IDs.
 class DeviceConfigValuesParser {
 public:
+    /// Return the shared stateless parser.
     static DeviceConfigValuesParser& instance() {
         static DeviceConfigValuesParser instance;
         return instance;
     }
 
+    /// Validate the layout and parse all layers. Empty strings are skipped; {clear} is a binding.
+    /// @throws std::runtime_error On malformed input; includes layer and key context.
     KeyConfigLayers parse_config(const DeviceConfig& device_config) {
         const auto layout = validate_config_shape(device_config);
         KeyConfigLayers result;
@@ -178,16 +183,16 @@ public:
                 auto& result_layer = result.emplace_back();
                 parse_config_layer(device_config.layers[i], layout, result_layer);
             } catch (const std::exception& e) {
-                throw std::runtime_error("Слой " + std::to_string(i + 1) + ": " + e.what());
+                throw std::runtime_error("Layer " + std::to_string(i + 1) + ": " + e.what());
             }
         }
         return result;
     }
 
 private:
-    // Синглтон
+    // Singleton
     DeviceConfigValuesParser() {
-        // Здесь нам нечего инициализировать
+        // No initialization is required.
     }
 
     DeviceConfigValuesParser(const DeviceConfigValuesParser&) = delete;
@@ -200,14 +205,14 @@ private:
             const size_t end = value.find('+', begin);
             const auto part = value.substr(begin, end - begin);
             if (part.empty()) {
-                throw std::runtime_error("Пустая кнопка мыши в комбинации.");
+                throw std::runtime_error("Empty mouse button in combination.");
             }
             const auto code = get_enum_as_uint_from_string<MouseClickCode>(part);
             if (code == ~0UL || code == 0 || (code & ~0x07UL)) {
-                throw std::runtime_error("Неизвестная кнопка мыши: " + part);
+                throw std::runtime_error("Unknown mouse button: " + part);
             }
             if (result & code) {
-                throw std::runtime_error("Повтор кнопки мыши: " + part);
+                throw std::runtime_error("Duplicate mouse button: " + part);
             }
             result |= static_cast<uint8_t>(code);
             if (end == std::string::npos) break;
@@ -221,7 +226,7 @@ private:
         const auto [end, ec] = std::from_chars(input.data(), input.data() + input.size(), value);
         if (ec != std::errc{} || end != input.data() + input.size() ||
             value < std::numeric_limits<int8_t>::min() || value > std::numeric_limits<int8_t>::max()) {
-            throw std::runtime_error("Значение мыши должно быть в диапазоне -128..127.");
+            throw std::runtime_error("Mouse value must be in the range -128..127.");
         }
         return value;
     }
@@ -240,13 +245,13 @@ private:
             result.click_codes = parse_mouse_buttons(match[1].str());
             result.num1 = parse_mouse_coordinate(match[2].str());
             result.num2 = parse_mouse_coordinate(match[3].str());
-            if (!result.num1 && !result.num2) throw std::runtime_error("Перетаскивание не может быть нулевым.");
+            if (!result.num1 && !result.num2) throw std::runtime_error("Mouse drag must have nonzero displacement.");
         } else if (std::regex_match(sub_token, match, move_regex)) {
             result.type = KeyConfigSubObjectType::MOVE;
             result.num1 = parse_mouse_coordinate(match[1].str());
             result.num2 = parse_mouse_coordinate(match[2].str());
             if (!result.num1 && !result.num2) {
-                throw std::runtime_error("Перемещение мыши не может быть нулевым.");
+                throw std::runtime_error("Mouse move must have nonzero displacement.");
             }
         } else if (std::regex_match(sub_token, match, click_regex)) {
             result.type = KeyConfigSubObjectType::CLICK;
@@ -254,7 +259,7 @@ private:
         } else if (std::regex_match(sub_token, match, wheel_regex)) {
             result.type = KeyConfigSubObjectType::WHEEL;
             result.num1 = parse_mouse_coordinate(match[1].str());
-            if (!result.num1) throw std::runtime_error("Прокрутка не может быть нулевой.");
+            if (!result.num1) throw std::runtime_error("Mouse wheel delta must be nonzero.");
         } else if (const auto code = get_enum_as_uint_from_string<MultimediaCode>(sub_token); code != ~0UL) {
             result.type = KeyConfigSubObjectType::MULTIMEDIA;
             result.multimedia = code;
@@ -272,7 +277,7 @@ private:
         return merge_result.merge(result);
     }
 
-    // Функция разделяет один токен на подэлементы по символу '-', игнорируя '-' внутри круглых скобок и сразу классифицирует сабтокены
+    // Split a chord on hyphens outside parentheses and classify each subtoken.
     KeyConfigSubObject parse_token(const std::string& token) {
         KeyConfigSubObject result;
         std::string current_sub;
@@ -287,7 +292,7 @@ private:
                 if (--bracket_level < 0) ++errors;
                 current_sub += c;
             } else if (c == '-' && bracket_level == 0) {
-                // Нашли разделитель подэлементов (вне скобок)
+                // Subtoken delimiter outside parentheses.
                 if (current_sub.empty()) {
                     ++errors;
                 } else {
@@ -312,7 +317,7 @@ private:
         return result;
     }
 
-    // Умный сплит: делит по запятым, но игнорирует их, если они внутри скобок (). Передает каждый токен дальше на парсинг
+    // Split on commas outside parentheses; parse each resulting action.
     KeyConfigSubObjectVector split_by_comma_with_brackets(const std::string& str) {
         KeyConfigSubObjectVector result;
         std::string current_token;
@@ -320,15 +325,15 @@ private:
 
         for (char c : str) {
             if (c == '(') {
-                if (++bracket_level != 1) throw std::runtime_error("Вложенные скобки в макросе.");
+                if (++bracket_level != 1) throw std::runtime_error("Nested parentheses in macro.");
                 current_token += c;
             } else if (c == ')') {
-                if (--bracket_level < 0) throw std::runtime_error("Несогласованные скобки в макросе.");
+                if (--bracket_level < 0) throw std::runtime_error("Unbalanced parentheses in macro.");
                 current_token += c;
             } else if (c == ',' && bracket_level == 0) {
-                // Нашли разделитель токенов (вне скобок)
+                // Action delimiter outside parentheses.
                 if (current_token.empty()) {
-                    throw std::runtime_error("Пустой элемент последовательности макроса.");
+                    throw std::runtime_error("Empty action in macro sequence.");
                 }
                 result.push_back(parse_token(current_token));
                 current_token.clear();
@@ -338,13 +343,13 @@ private:
         }
         
         if (current_token.empty() || bracket_level != 0) {
-            throw std::runtime_error("Некорректная последовательность макроса.");
+            throw std::runtime_error("Invalid macro sequence.");
         }
         result.push_back(parse_token(current_token));
         return result;
     }
 
-    // Функция парсит строку конфигурации одной клавиши, извлекает величину задержки и передает строку на разбивку по символу ','
+    // Extract the optional delay, then parse the comma-separated macro actions.
     KeyConfigObject get_config_string_tokens(const std::string& input, bool log_it = false) {
         KeyConfigObject data;
         if (input == clear_binding_token) {
@@ -353,28 +358,28 @@ private:
             return data;
         }
 
-        // Регулярное выражение разрешает: латиницу, цифры, _, -, +, а также круглые скобки и запятые внутри них.
+        // Allowed characters: ASCII letters, digits, underscore, hyphen, plus, parentheses and commas.
         // [a-zA-Z0-9_+(),-]
-        if (input.size() > 4096) throw std::runtime_error("Слишком длинная строка макроса.");
+        if (input.size() > 4096) throw std::runtime_error("Macro string is too long.");
         static const std::regex main_regex(R"(^(?:\{delay\((\d+)\)\})?([a-zA-Z0-9_+(),-]+)$)", std::regex::optimize);
         std::smatch match;
 
         if (std::regex_match(input, match, main_regex)) {
-            // 1. Извлекаем delay
+            // Extract the optional delay.
             if (match[1].matched) {
                 const auto digits = match[1].str();
                 uint16_t delay{};
                 const auto [end, error] = std::from_chars(
                     digits.data(), digits.data() + digits.size(), delay, 10);
                 if (error != std::errc{} || end != digits.data() + digits.size()) {
-                    throw std::runtime_error("Задержка макроса должна быть в диапазоне 0..65535 мс.");
+                    throw std::runtime_error("Macro delay must be in the range 0..65535 ms.");
                 }
                 data.delay = delay;
             } else {
                 data.delay = 0;
             }
 
-            // 2. Извлекаем и токенизируем строковую часть
+            // Tokenize the macro body.
             std::string strings_part = match[2].str();
             data.keys = split_by_comma_with_brackets(strings_part);
             data.success = !data.keys.empty() && std::none_of(
@@ -384,42 +389,42 @@ private:
 
         if (log_it) {
             if (data.success) {
-                // Логирование и только оно
-                LOG_D("Оригинальная строка: {}", input);
-                LOG_D(" -> Delay: {} мс", data.delay);
-                LOG_D(" -> Токены: ");
+                // Log the parsed macro.
+                LOG_D("Input string: {}", input);
+                LOG_D(" -> Delay: {} ms", data.delay);
+                LOG_D(" -> Actions: ");
                 for (size_t i = 0; i < data.keys.size(); ++i) {
-                    // Вызываем парсинг подэлементов для текущего токена
+                    // Log each parsed action.
                     KeyConfigSubObject& res = data.keys[i];
                     switch (res.type) {
                     case KeyConfigSubObjectType::DRAG:
-                        LOG_D(" ->  -> [Токен: DRAG] Кнопки(bin): \"{}\", X: {}, Y: {}; Код модификатора: {}", std::format("{:08b}", res.click_codes), res.num1, res.num2, std::format("{:08b}", res.modifier));
+                        LOG_D(" ->  -> [Action: DRAG] Buttons (binary): \"{}\", X: {}, Y: {}; Modifier mask: {}", std::format("{:08b}", res.click_codes), res.num1, res.num2, std::format("{:08b}", res.modifier));
                         break;
                     case KeyConfigSubObjectType::MOVE:
-                        LOG_D(" ->  -> [Токен: MOVE] X: {}, Y: {}; Код модификатора: {}", res.num1, res.num2, std::format("{:08b}", res.modifier));
+                        LOG_D(" ->  -> [Action: MOVE] X: {}, Y: {}; Modifier mask: {}", res.num1, res.num2, std::format("{:08b}", res.modifier));
                         break;
                     case KeyConfigSubObjectType::CLICK:
-                        LOG_D(" ->  -> [Токен: CLICK] Кнопки(bin): \"{}\"; Код модификатора: {}", std::format("{:08b}", res.click_codes), std::format("{:08b}", res.modifier));
+                        LOG_D(" ->  -> [Action: CLICK] Buttons (binary): \"{}\"; Modifier mask: {}", std::format("{:08b}", res.click_codes), std::format("{:08b}", res.modifier));
                         break;
                     case KeyConfigSubObjectType::WHEEL:
-                        LOG_D(" ->  -> [Токен: WHEEL] Значение: {}; Код модификатора: {}", res.num1, std::format("{:08b}", res.modifier));
+                        LOG_D(" ->  -> [Action: WHEEL] Value: {}; Modifier mask: {}", res.num1, std::format("{:08b}", res.modifier));
                         break;
                     case KeyConfigSubObjectType::MULTIMEDIA:
-                        LOG_D(" ->  -> [Токен: MULTIMEDIA] Значение: \"{}\"; Код модификатора: {}", magic_enum::enum_name(static_cast<MultimediaCode>(res.multimedia)), std::format("{:08b}", res.modifier));
+                        LOG_D(" ->  -> [Action: MULTIMEDIA] Value: \"{}\"; Modifier mask: {}", magic_enum::enum_name(static_cast<MultimediaCode>(res.multimedia)), std::format("{:08b}", res.modifier));
                         break;
                     case KeyConfigSubObjectType::KEYBOARD:
-                        LOG_D(" ->  -> [Токен: KEYBOARD] Значение: \"{}\"; Код модификатора: {}", magic_enum::enum_name(static_cast<WellKnownCode>(res.keyboard)), std::format("{:08b}", res.modifier));
+                        LOG_D(" ->  -> [Action: KEYBOARD] Value: \"{}\"; Modifier mask: {}", magic_enum::enum_name(static_cast<WellKnownCode>(res.keyboard)), std::format("{:08b}", res.modifier));
                         break;
                     case KeyConfigSubObjectType::MODIFIER:
-                        LOG_D(" ->  -> [Токен: MODIFICATOR] Код: {}", std::format("{:08b}", res.modifier));
+                        LOG_D(" ->  -> [Action: MODIFIER] Code: {}", std::format("{:08b}", res.modifier));
                         break;
                     case KeyConfigSubObjectType::UNKNOWN_TYPE:
-                        LOG_D(" ->  -> [Токен: UNKNOWN TOKEN]. Неверный формат сабтокена");
+                        LOG_D(" ->  -> [Action: UNKNOWN ACTION]. Invalid subtoken format");
                         break;
                     }
                 }
             } else {
-                LOG_D(" -> Ошибка: Неверный формат строки!");
+                LOG_D(" -> Error: invalid macro format.");
             }
         }
 
@@ -427,19 +432,19 @@ private:
     }
 
     void parse_layer_button(const std::string& button, uint8_t key_id, KeyConfigLayer& result) {
-        // Пустая строка сохраняет прежнюю семантику: не изменять назначение.
+        // An empty string leaves the existing binding unchanged.
         if (button.empty()) {
             return;
         }
         try {
             auto command = get_config_string_tokens(button);
             if (!command.success) {
-                throw std::runtime_error("Некорректный синтаксис макроса.");
+                throw std::runtime_error("Invalid macro syntax.");
             }
             command.key_id = key_id;
             result.push_back(std::move(command));
         } catch (const std::exception& e) {
-            throw std::runtime_error("Клавиша " + std::to_string(key_id) + ": " + e.what());
+            throw std::runtime_error("Key " + std::to_string(key_id) + ": " + e.what());
         }
     }
 

@@ -19,69 +19,86 @@
 #include "logger.hpp"
 #include "operation_progress.hpp"
 
-// Операции завершаются исключением при ошибке; частичный результат
-// чтения не возвращается вызывающему коду.
+/// Device operations throw on error; a partial read is never returned.
 class IDevice {
 public:
     virtual ~IDevice() = default;
 
+    /// Return the protocol capabilities for this device.
     virtual const DeviceCapabilities& capabilities() const noexcept = 0;
 
-    virtual DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers, const ProgressCallback& progress = {}) = 0;
+    /// Read every supported layer and return a complete configuration.
+    /// @param progress Optional callback; reports completed layers.
+    /// @throws std::runtime_error On an unsupported operation, invalid report or timeout.
+    virtual DeviceConfig fetch_device_config(const ProgressCallback& progress = {}) = 0;
+    /// Program the LED mode/color for a one-based layer.
+    /// @param layer One-based HID layer.
+    /// @param mode Requested LED mode.
+    /// @param color Requested LED color.
+    /// @param progress Optional packet progress callback.
     virtual void program_led(uint8_t layer, LedMode mode, LedColor color, const ProgressCallback& progress = {}) = 0;
+    /// Validate all bindings before sending any HID report.
+    /// @throws std::runtime_error On invalid bindings or a transport error.
     virtual void program_keys(KeyConfigLayers& config_keys, const ProgressCallback& progress = {}) = 0;
 };
 
+/// Device implementation composed from a protocol codec and an injectable transport.
 template <typename Protocol, typename TransportType = Transport>
 class Device : public IDevice {
 public:
+    /// Resolve and open a supported interface, optionally by serial number.
     Device(const char* serial_number = nullptr) :
         transport(Protocol::vendor_id, Protocol::product_id, serial_number) {}
 
+    /// Open the exact HID path after checking that its VID/PID matches Protocol.
     explicit Device(const DeviceInfo& device) :
         transport(checked_device(device)) {}
 
-    // Позволяет тестировать последовательности команд без HID-устройства.
+    /// Inject a transport to test command sequences without a HID device.
     template <typename... Args>
     explicit Device(std::in_place_t, Args&&... args) :
         transport(std::forward<Args>(args)...) {}
 
+    /// @copydoc IDevice::capabilities
     const DeviceCapabilities& capabilities() const noexcept override {
         return Protocol::capabilities;
     }
 
-    DeviceConfig fetch_device_config(size_t requested_layers = default_read_layers, const ProgressCallback& progress = {}) override {
+    /// @copydoc IDevice::fetch_device_config
+    DeviceConfig fetch_device_config(const ProgressCallback& progress = {}) override {
         if (!capabilities().read_config) {
-            throw std::runtime_error("Чтение конфигурации не поддерживается устройством.");
+            throw std::runtime_error("Configuration reading is not supported by this device.");
         }
-        if (requested_layers == 0 || requested_layers > capabilities().max_layers) {
-            throw std::runtime_error("Недопустимое количество слоёв для чтения.");
+        const auto layer_count = static_cast<size_t>(capabilities().max_layers);
+        if (layer_count == 0) {
+            throw std::runtime_error("Device declares no supported layers.");
         }
         require_connected();
         DeviceConfig config{};
-        LOG_I("Чтение информации об устройстве {}.", transport.info());
-        report_progress(progress, "Определение раскладки");
+        LOG_I("Reading device {}.", transport.info());
+        report_progress(progress, "Detecting device layout");
         fetch_device_type(config.device_type);
         const auto layout = DeviceLayout::from_device_type(config.device_type);
         if (!layout.assignment_count()) {
-            throw std::runtime_error("Недопустимое количество назначений устройства.");
+            throw std::runtime_error("Invalid number of device assignments.");
         }
 
-        // Таймаут любого запрошенного слоя — ошибка, а не доказательство
-        // отсутствия слоя. Частично прочитанный конфиг не возвращается.
-        report_progress(progress, "Чтение слоёв", 0, requested_layers);
-        for (size_t layer = 1; layer <= requested_layers; ++layer) {
+        // A timeout for any supported layer is an error, not evidence that
+        // the layer is absent. Never return an incomplete configuration.
+        report_progress(progress, "Reading layers", 0, layer_count);
+        for (size_t layer = 1; layer <= layer_count; ++layer) {
             fetch_device_layer(static_cast<uint8_t>(layer), config, layout);
-            report_progress(progress, "Чтение слоёв", layer, requested_layers);
+            report_progress(progress, "Reading layers", layer, layer_count);
         }
         config.num_layers = static_cast<int>(config.layers.size());
-        LOG_I("Информация об устройстве {} прочитана.", transport.info());
+        LOG_I("Finished reading device {}.", transport.info());
         return config;
     }
 
+    /// @copydoc IDevice::program_led
     void program_led(uint8_t layer, LedMode mode, LedColor color, const ProgressCallback& progress = {}) override {
         if (!capabilities().led) {
-            throw std::runtime_error("Управление подсветкой не поддерживается устройством.");
+            throw std::runtime_error("LED programming is not supported by this device.");
         }
         require_connected();
         validate_layer(layer);
@@ -91,21 +108,22 @@ public:
         }
         packets.push_back(Protocol::make_set_led_packet(layer, mode, color));
         packets.push_back(Protocol::make_end_led_packet());
-        send_packets(packets, "Программирование подсветки", progress);
+        send_packets(packets, "Programming LEDs", progress);
     }
 
+    /// @copydoc IDevice::program_keys
     void program_keys(KeyConfigLayers& config_layers, const ProgressCallback& progress = {}) override {
         if (!capabilities().write_config) {
-            throw std::runtime_error("Запись конфигурации не поддерживается устройством.");
+            throw std::runtime_error("Configuration writing is not supported by this device.");
         }
         require_connected();
         if (config_layers.empty() || config_layers.size() > capabilities().max_layers) {
-            throw std::runtime_error("Недопустимое количество слоёв конфигурации.");
+            throw std::runtime_error("Invalid number of configuration layers.");
         }
 
-        // Все пакеты (включая команды завершения) формируются до первой
-        // HID-записи. Некорректный макрос не приведёт к частичной записи.
-        report_progress(progress, "Проверка назначений");
+        // Build every packet, including commit reports, before the first
+        // HID write so that an invalid macro cannot cause a partial write.
+        report_progress(progress, "Validating bindings");
         std::vector<DevicePacket> packets;
         bool has_bindings = false;
         for (size_t idx = 0; idx < config_layers.size(); ++idx) {
@@ -123,11 +141,11 @@ public:
                 try {
                     commands = Protocol::make_key_bind_packet(key, layer);
                 } catch (const std::exception& e) {
-                    throw std::runtime_error("Слой " + std::to_string(layer) +
-                        ", клавиша " + std::to_string(key.key_id) + ": " + e.what());
+                    throw std::runtime_error("Layer " + std::to_string(layer) +
+                        ", key " + std::to_string(key.key_id) + ": " + e.what());
                 }
                 if (commands.empty()) {
-                    throw std::runtime_error("Не удалось сформировать пакет назначения клавиши.");
+                    throw std::runtime_error("Failed to build a key binding packet.");
                 }
                 has_bindings = true;
                 packets.insert(packets.end(), commands.begin(), commands.end());
@@ -136,9 +154,9 @@ public:
             packets.insert(packets.end(), end.begin(), end.end());
         }
         if (!has_bindings) {
-            throw std::runtime_error("Нет назначений для программирования.");
+            throw std::runtime_error("No bindings to program.");
         }
-        send_packets(packets, "Запись HID-пакетов", progress);
+        send_packets(packets, "Writing HID packets", progress);
     }
 
 private:
@@ -149,9 +167,9 @@ private:
             try {
                 send_packet(packets[i]);
             } catch (const std::exception& e) {
-                throw std::runtime_error("Запись пакета " + std::to_string(i + 1) +
-                    " из " + std::to_string(packets.size()) +
-                    " не завершена; устройство могло быть частично изменено: " + e.what());
+                throw std::runtime_error("Writing packet " + std::to_string(i + 1) +
+                    " of " + std::to_string(packets.size()) +
+                    " failed; the device may have been partially modified: " + e.what());
             }
             report_progress(progress, stage, i + 1, packets.size());
         }
@@ -160,20 +178,20 @@ private:
     static const DeviceInfo& checked_device(const DeviceInfo& info) {
         if (info.vendor_id != Protocol::descriptor.vendor_id ||
             info.product_id != Protocol::descriptor.product_id) {
-            throw std::runtime_error("VID/PID устройства не соответствуют протоколу.");
+            throw std::runtime_error("Device VID/PID does not match the protocol.");
         }
         return info;
     }
 
     void require_connected() {
         if (!transport.connected()) {
-            throw std::runtime_error("Устройство не подключено: " + transport.info());
+            throw std::runtime_error("Device is not connected: " + transport.info());
         }
     }
 
     static void validate_layer(uint8_t layer) {
         if (layer == 0 || layer > Protocol::capabilities.max_layers) {
-            throw std::runtime_error("Недопустимый номер слоя.");
+            throw std::runtime_error("Invalid layer number.");
         }
     }
 
@@ -181,10 +199,10 @@ private:
         require_connected();
         const int sent = transport.send(packet.data(), packet.size());
         if (sent < 0) {
-            throw std::runtime_error("Ошибка записи HID-отчёта.");
+            throw std::runtime_error("HID report write failed.");
         }
         if (sent != static_cast<int>(packet.size())) {
-            throw std::runtime_error("Неполная запись HID-отчёта.");
+            throw std::runtime_error("Incomplete HID report write.");
         }
     }
 
@@ -197,7 +215,7 @@ private:
     int receive(uint8_t* response) {
         const int size = transport.receive(response);
         if (size < 0 || size > Transport::response_max_size) {
-            throw std::runtime_error("Ошибка чтения HID-отчёта.");
+            throw std::runtime_error("HID report read failed.");
         }
         return size;
     }
@@ -205,7 +223,7 @@ private:
     void fetch_device_type(DeviceType& device_type) {
         auto command = Protocol::make_device_type_packet();
         if (!command) {
-            throw std::runtime_error("Чтение конфигурации не поддерживается этим протоколом.");
+            throw std::runtime_error("Configuration reading is not supported by this protocol.");
         }
         send_packet(*command);
 
@@ -215,13 +233,13 @@ private:
             std::span<const uint8_t>(response, static_cast<size_t>(size)), device_type);
     }
 
-    // Количество ожидаемых назначений известно из типа устройства.
-    // Данные могут поступать с паузами; до полного ответа допускаем
-    // три последовательных таймаута по 50 мс без повторной отправки команды.
+    // The device layout determines the expected number of bindings.
+    // Reports may arrive with pauses; permit up to
+    // three consecutive 50 ms timeouts without resending the request.
     void fetch_device_layer(uint8_t layer, DeviceConfig& config, const DeviceLayout& layout) {
         auto command = Protocol::make_read_config_packet(config.device_type, layer);
         if (!command) {
-            throw std::runtime_error("Чтение конфигурации не поддерживается этим протоколом.");
+            throw std::runtime_error("Configuration reading is not supported by this protocol.");
         }
         send_packet(*command);
 
@@ -236,13 +254,13 @@ private:
             const int size = receive(response);
             if (size == 0) {
                 if (received_keys == expected) {
-                    // Один тихий интервал после полного набора позволяет
-                    // обнаружить лишние отчёты до начала следующего слоя.
+                    // One quiet interval after receiving all bindings helps
+                    // detect unexpected reports before reading the next layer.
                     break;
                 }
                 if (++consecutive_timeouts >= max_consecutive_timeouts) {
                     throw std::runtime_error(std::format(
-                        "Таймаут чтения слоя {}: получено {} из {} назначений.",
+                        "Layer {} read timed out: received {} of {} bindings.",
                         layer, received_keys, expected));
                 }
                 continue;
@@ -251,11 +269,11 @@ private:
             auto mapping = Protocol::decode_read_config_response(
                 std::span<const uint8_t>(response, static_cast<size_t>(size)));
             if (mapping.layer != layer || mapping.key_id == 0 || mapping.key_id > expected) {
-                throw std::runtime_error("Ответ относится к другому слою или клавише.");
+                throw std::runtime_error("Response refers to a different layer or key.");
             }
             auto& slot = keys[mapping.key_id - 1];
             if (slot.has_value()) {
-                throw std::runtime_error("Повторное назначение клавиши в HID-ответе.");
+                throw std::runtime_error("Duplicate key binding in HID response.");
             }
             slot = mapping.value.empty()
                 ? std::string(clear_binding_token)

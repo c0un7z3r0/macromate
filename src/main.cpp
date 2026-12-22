@@ -40,7 +40,7 @@ int main(int argc, char** argv)
             return interactive.execute();
         }
     } catch (const std::exception& e) {
-        LOG_E("Ошибка выполнения команды: {}", e.what());
+        LOG_E("Command execution failed: {}", e.what());
         return -1;
     }
 

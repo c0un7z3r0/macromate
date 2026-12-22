@@ -20,6 +20,7 @@
 #include "logger.hpp"
 #include "device_registry.hpp"
 
+/// Identity of one HID interface, including its exact path and serial number.
 struct DeviceInfo {
     uint16_t vendor_id{};
     uint16_t product_id{};
@@ -38,6 +39,7 @@ struct DeviceInfo {
 using DeviceList = std::map<DeviceInfo, std::string>;
 
 // Never choose an arbitrary device/interface when several match.
+/// Select a unique matching HID interface; reject missing and ambiguous matches.
 inline DeviceInfo select_hid_device(const DeviceList& devices, uint16_t vid = 0,
                                     uint16_t pid = 0, std::string_view path = {},
                                     std::string_view serial = {}) {
@@ -58,15 +60,16 @@ inline DeviceInfo select_hid_device(const DeviceList& devices, uint16_t vid = 0,
         candidates += "\n  " + description;
     }
     if (count == 0) {
-        throw std::runtime_error("Подходящий HID-интерфейс не найден.");
+        throw std::runtime_error("No matching HID interface found.");
     }
     if (count != 1) {
-        throw std::runtime_error("Найдено несколько HID-интерфейсов. Укажите --path:" + candidates);
+        throw std::runtime_error("Multiple HID interfaces found. Specify --path:" + candidates);
     }
     return *selected;
 }
 
 // Minimal API adapter; a fake API can be injected by unit tests.
+/// Production HIDAPI adapter; replaceable with a fake implementation in tests.
 struct NativeHidApi {
     using Handle = hid_device;
     using Info = hid_device_info;
@@ -85,9 +88,10 @@ struct NativeHidApi {
     }
 };
 
+/// HIDAPI initialization failure.
 class HidInitError : public std::runtime_error {
 public:
-    HidInitError() : std::runtime_error("Не удалось инициализировать HIDAPI.") {}
+    HidInitError() : std::runtime_error("Failed to initialize HIDAPI.") {}
 };
 
 // HIDAPI has library-wide init/exit. Enumeration and open handles hold
@@ -162,6 +166,7 @@ inline std::string hid_wide_to_utf8(const wchar_t* text) {
 }
 
 template <typename Api = NativeHidApi>
+/// RAII transport for one opened HID interface; owns a shared HIDAPI lease.
 class BasicTransport {
 public:
     enum class TransportError : uint8_t {
@@ -176,17 +181,18 @@ public:
     BasicTransport(uint16_t vid, uint16_t pid, const char* serial_number = nullptr)
         : BasicTransport(resolve_device(vid, pid, {}, serial_number ? serial_number : "")) {}
 
+    /// Open the exact selected path, never a fallback interface.
     explicit BasicTransport(const DeviceInfo& selected) : device(selected) {
         if (!supported_device(device.vendor_id, device.product_id) || device.path.empty() ||
             device.path.find('\0') != std::string::npos) {
-            throw std::runtime_error("Недопустимый HID-интерфейс.");
+            throw std::runtime_error("Invalid HID interface.");
         }
         context.emplace();
         handle.reset(Api::open_path(device.path.c_str()));
         if (!handle) {
-            throw std::runtime_error("Не удалось открыть HID-интерфейс: " + device.path);
+            throw std::runtime_error("Failed to open HID interface: " + device.path);
         }
-        LOG_I("Успешное подключение к устройству {}.", info());
+        LOG_I("Connected to device {}.", info());
     }
 
     ~BasicTransport() = default;
@@ -195,6 +201,7 @@ public:
     BasicTransport(BasicTransport&&) = delete;
     BasicTransport& operator=(BasicTransport&&) = delete;
 
+    /// Enumerate only registered models and matching HID interfaces.
     static std::expected<DeviceList, TransportError> enumerate_acceptable_devices(
         uint16_t vid = 0, uint16_t pid = 0) {
         try {
@@ -211,6 +218,7 @@ public:
         }
     }
 
+    /// Resolve a unique concrete path from the supplied filters.
     static DeviceInfo resolve_device(uint16_t vid = 0, uint16_t pid = 0,
                                      std::string_view path = {}, std::string_view serial = {}) {
         auto devices = enumerate_acceptable_devices(vid, pid);
@@ -222,6 +230,7 @@ public:
 
     bool connected() const noexcept { return static_cast<bool>(handle); }
 
+    /// Send a report. A negative return indicates an error.
     int send(const uint8_t* data, size_t size) {
         if (!connected() || !data || size > packet_max_size) {
             return -1;
@@ -237,6 +246,7 @@ public:
     }
 
     // The caller supplies response_max_size bytes, as in the original API.
+    /// Read a report into a response_max_size buffer. Zero denotes a timeout.
     int receive(uint8_t* data) {
         if (!connected() || !data) {
             return -1;
@@ -251,7 +261,7 @@ public:
             for (int i = 0; i < received; ++i) {
                 ss << std::format("{:02x}", static_cast<int>(data[i])) << " ";
             }
-            LOG_D("Прочитано {} байт: {}", received, ss.str());
+            LOG_D("Read {} bytes: {}", received, ss.str());
         }
         return received;
     }

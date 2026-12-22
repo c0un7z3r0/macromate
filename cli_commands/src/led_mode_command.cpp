@@ -13,7 +13,7 @@ void LedModeCommand::setup(CLI::App& parent)
         "Program LED"
     );
 
-    // Первое имя без дефиса становится первым позиционным параметром, второе - вторым...
+    // Options without a leading dash are positional arguments.
     command_->add_option("layer", layer_, "Layer number")->required();
     command_->add_option("mode", mode_, "Led mode")->required();
     command_->add_option("color", color_, "Led color");
@@ -41,7 +41,7 @@ bool LedModeCommand::selected() const
 
 int LedModeCommand::execute()
 {
-    LOG_D("Инициализировано конфигурирование LED для слоя {}. Режим: \"{}\", цвет: \"{}\".", layer_, mode_, color_);
+    LOG_D("Programming LED on layer {}. Mode: \"{}\", color: \"{}\".", layer_, mode_, color_);
 
     uint16_t vid = get_id(vid_);
     uint16_t pid = get_id(pid_);
@@ -49,12 +49,12 @@ int LedModeCommand::execute()
     const auto layer = parse_layer_number(layer_);
     const auto mode = magic_enum::enum_cast<LedMode>(mode_, magic_enum::case_insensitive);
     if (!mode) {
-        throw std::runtime_error("Неизвестный режим подсветки: " + mode_);
+        throw std::runtime_error("Unknown LED mode: " + mode_);
     }
     const auto color = color_.empty() ? std::optional<LedColor>{LedColor::Cyan}
         : magic_enum::enum_cast<LedColor>(color_, magic_enum::case_insensitive);
     if (!color) {
-        throw std::runtime_error("Неизвестный цвет подсветки: " + color_);
+        throw std::runtime_error("Unknown LED color: " + color_);
     }
 
     return program_led(vid, pid, layer, *mode, *color, path_, serial_);

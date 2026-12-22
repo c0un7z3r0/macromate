@@ -9,8 +9,8 @@
 
 #include "operation_progress.hpp"
 
-// UI owns the job and calls start/take_ready on the UI thread only.
-// The worker owns its input snapshot; only progress crosses the mutex.
+/// UI owns the job and calls start/take_ready on the UI thread only.
+/// The worker owns its input snapshot; only progress crosses the mutex.
 template<class Result>
 class BackgroundOperation {
 public:
@@ -22,14 +22,16 @@ public:
         if (worker_.joinable()) worker_.join();
     }
 
+    /// Return whether an outstanding result belongs to this job.
     bool running() const noexcept { return future_.valid(); }
 
     template<class Work, class Notify>
+    /// Start a worker if idle and notify the UI when progress or completion is available.
     bool start(Work work, Notify notify) {
         if (running()) return false;
         {
             std::lock_guard lock(mutex_);
-            progress_ = {"Подготовка...", 0, 0};
+            progress_ = {"Preparing...", 0, 0};
         }
         std::packaged_task<Result()> task(
             [this, work = std::move(work), notify]() mutable {
@@ -55,11 +57,13 @@ public:
         return true;
     }
 
+    /// Copy the latest synchronized progress snapshot.
     OperationProgress progress() const {
         std::lock_guard lock(mutex_);
         return progress_;
     }
 
+    /// Return the completed result without blocking on unfinished work.
     std::optional<Result> take_ready() {
         if (!running() || future_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
             return std::nullopt;

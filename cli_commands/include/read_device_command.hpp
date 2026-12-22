@@ -2,13 +2,15 @@
 
 #include <CLI/CLI.hpp>
 
-#include "device_registry.hpp"
-
+/// Read all supported layers to a configuration file.
 class ReadDeviceCommand {
 public:
+    /// Register the command and its options.
     void setup(CLI::App& parent);
+    /// Execute the selected command and return its exit status.
     int execute();
 
+    /// Return whether CLI11 parsed this subcommand.
     bool selected() const;
 
 private:
@@ -17,7 +19,6 @@ private:
     std::string pid_;
     std::string path_;
     std::string serial_;
-    int layers_ = static_cast<int>(default_read_layers);
 
     CLI::App* command_ = nullptr;
 };

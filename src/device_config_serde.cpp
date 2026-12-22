@@ -7,9 +7,9 @@
 
 namespace {
 std::runtime_error config_file_error(const std::string& path, const glz::error_ctx& error) {
-    return std::runtime_error("Ошибка обработки файла " + path +
-        "; код " + std::to_string(static_cast<size_t>(error.ec)) +
-        ", позиция " + std::to_string(error.count) +
+    return std::runtime_error("Failed to process file " + path +
+        "; code " + std::to_string(static_cast<size_t>(error.ec)) +
+        ", position " + std::to_string(error.count) +
         (error.custom_error_message.empty() ? std::string{} :
             ": " + std::string(error.custom_error_message)));
 }
@@ -32,7 +32,7 @@ void DeviceConfigSerDe::set_config_file(const std::string& config_file) {
     } else if (config_file.ends_with(".toml")) {
         config_file_type = DeviceConfigFileType::TOML;
     } else {
-        LOG_E("Невозможно определить тип файла конфигурации.");
+        LOG_E("Cannot determine the configuration file format.");
         config_file_type = DeviceConfigFileType::Unknown;
     }
 }
@@ -40,7 +40,7 @@ void DeviceConfigSerDe::set_config_file(const std::string& config_file) {
 void DeviceConfigSerDe::serialize_device_config(const DeviceConfig& config) {
     validate_config_shape(config);
     if (config_file_type == DeviceConfigFileType::Unknown) {
-        throw std::runtime_error("Неизвестный тип файла конфигурации: " + config_file);
+        throw std::runtime_error("Unknown configuration file format: " + config_file);
     }
     // Serialize only into the temporary file. Validate nested errors before
     // committing the rename, not after we have overwritten the destination.
@@ -49,11 +49,11 @@ void DeviceConfigSerDe::serialize_device_config(const DeviceConfig& config) {
         case DeviceConfigFileType::JSON: serialize_json(config, temporary); break;
         case DeviceConfigFileType::YAML: serialize_yaml(config, temporary); break;
         case DeviceConfigFileType::TOML: serialize_toml(config, temporary); break;
-        default: throw std::runtime_error("Неизвестный тип файла конфигурации: " + config_file);
+        default: throw std::runtime_error("Unknown configuration file format: " + config_file);
         }
         for (const auto& layer : config.layers) {
             if (layer.buttons.codec_error) {
-                throw std::runtime_error("Не удалось сериализовать массив кнопок.");
+                throw std::runtime_error("Failed to serialize the button array.");
             }
         }
     });
@@ -72,11 +72,11 @@ void DeviceConfigSerDe::deserialize_device_config(DeviceConfig& config) {
         deserialize_toml(parsed);
         break;
     default:
-        throw std::runtime_error("Неизвестный тип файла конфигурации: " + config_file);
+        throw std::runtime_error("Unknown configuration file format: " + config_file);
     }
     for (const auto& layer : parsed.layers) {
         if (layer.buttons.codec_error) {
-            throw std::runtime_error("Некорректный JSON-массив кнопок.");
+            throw std::runtime_error("Invalid JSON button array.");
         }
     }
     validate_config_shape(parsed);
@@ -144,7 +144,7 @@ void DeviceConfigSerDe::deserialize_toml(DeviceConfig& config) {
 }
 
 void DeviceConfigSerDe::log_error_ctx(glz::error_ctx& ec) {
-    LOG_E("Контекст ошибки: Код={} Количество={} Сообщение={}.",
+    LOG_E("Error context: code={}, offset={}, message={}.",
           static_cast<size_t>(ec.ec),
           ec.count,
           ec.custom_error_message);

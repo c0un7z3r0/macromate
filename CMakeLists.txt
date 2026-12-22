@@ -106,6 +106,10 @@ add_executable(macromate_tests
     tests/critical_regression_test.cpp
     tests/config_serde_regression_test.cpp
     tests/config_workflow_regression_test.cpp
+    tests/led_settings_regression_test.cpp
+    tests/led_component_regression_test.cpp
+    tests/read_command_regression_test.cpp
+    tests/protocol_wire_regression_test.cpp
     tests/transport_regression_test.cpp
     tests/device_model_regression_test.cpp
 )

@@ -18,31 +18,32 @@
 #include "settings_manager.hpp"
 #include "colors.hpp"
 
-// Структура для хранения сообщения и его уровня важности
+/// A log entry and its severity.
 struct LogEntry {
     std::string text;
     quill::LogLevel level;
 };
 
-// Хранилище логов и мьютекс для синхронизации потоков
+/// Thread-safe storage for log entries.
 extern std::mutex _cached_log_statements_mutex;
 extern std::vector<LogEntry> _cached_log_statements;
 
+/// Quill sink that stores a synchronized, bounded history for the TUI.
 class FtxuiLogSink final : public quill::Sink {
 public:
     FtxuiLogSink() = default;
 
-    void write_log(quill::MacroMetadata const* /** метаданные лога **/,
-                   uint64_t /** временная метка лога **/,
-                   std::string_view /** идентификатор потока **/,
-                   std::string_view /** имя потока **/,
-                   std::string const& /** идентификатор процесса **/,
-                   std::string_view /** имя логгера **/,
+    void write_log(quill::MacroMetadata const* /** log metadata **/,
+                   uint64_t /** timestamp **/,
+                   std::string_view /** thread ID **/,
+                   std::string_view /** thread name **/,
+                   std::string const& /** process ID **/,
+                   std::string_view /** logger name **/,
                    quill::LogLevel log_level,
-                   std::string_view /** описание уровня лога **/,
-                   std::string_view /** короткий код уровня лога **/,
-                   std::vector<std::pair<std::string, std::string>> const* /** именованные аргументы — заполняются только при использовании именованных аргументов в шаблоне форматирования **/,
-                   std::string_view /** сообщение лога **/,
+                   std::string_view /** log level description **/,
+                   std::string_view /** short log level code **/,
+                   std::vector<std::pair<std::string, std::string>> const* /** named format arguments **/,
+                   std::string_view /** log message **/,
                    std::string_view log_statement) override {
         std::lock_guard<std::mutex> lock(_cached_log_statements_mutex);
 
@@ -63,26 +64,28 @@ struct LogMessage {
     const char* format;
     quill::SourceLocation location;
 
-    // Конструктор неявного преобразования (Implicit)
-    // Компилятор вызовет его в ТОЧКЕ ВЫЗОВА info(...) и запишет правильный loc
+    // Implicit conversion captures the caller's source location.
+    // The source location corresponds to the logging call site.
     LogMessage(const char* fmt, quill::SourceLocation loc = quill::SourceLocation::current())
         : format(fmt), location(loc) {}
 };
 #endif
 
+/// Application-wide Quill logger, configured for either CLI or TUI.
 class Logger {
 public:
-    // Синглтон
+    // Singleton
     Logger(const Logger&) = delete;
     Logger& operator=(const Logger&) = delete;
 
+    /// Return the shared logger, initialized using the current settings.
     static Logger& instance() {
         static Logger instance(*SettingsManager::instance().get());
         return instance;
     }
 
 #ifdef QUILL_LOW_LATENCY
-    // Метод для быстрого получения указателя на логгер
+    /// Access the underlying Quill logger.
     [[nodiscard]] inline quill::Logger* get_logger() const noexcept {
         return _logger;
     }
@@ -114,9 +117,9 @@ public:
 #endif
 
 private:
-    // Инициализация Quill один раз при запуске программы
+    // Initialize Quill once for the lifetime of the program.
     Logger(const Settings& config) {
-        // Инициализация бэкенда
+        // Start the logging backend.
         quill::BackendOptions backend_options;
         backend_options.check_printable_char = {};
         quill::Backend::start(backend_options);
@@ -125,64 +128,64 @@ private:
         format_options.format_pattern = "%(time) %(short_source_location:<35) %(log_level_short_code) %(message)";
         format_options.timestamp_pattern = "%Y-%m-%d %H:%M:%S.%Qms";
 
-        // Инициализация синков: общее для всех режимов
-        // Файловый синк
+        // Shared sinks for CLI and TUI.
+        // Rotating file sink.
         auto rotating_file_sink = quill::Frontend::create_or_get_sink<quill::RotatingFileSink>(
             "rotating_file_sink_"
             "macromate.log", 
             []() {
                 quill::RotatingFileSinkConfig cfg;
 
-                cfg.set_open_mode('a'); // 'a' — добавление, 'w' — перезапись
+                cfg.set_open_mode('a'); // 'a': append, 'w': overwrite
                 
-                // Ограничить размер файлов до 10 МБ (10 * 1024 * 1024 байт)
+                // Rotate files at 10 MiB.
                 cfg.set_rotation_max_file_size(10'485'760); 
                 
-                // Хранить до 5 резервных файлов логов
+                // Keep up to five rotated log files.
                 cfg.set_max_backup_files(5);
                 
-                // Опционально: выполнять ротацию ежедневно в указанное время (например, 23:30)
+                // Rotate daily at 23:30.
                 cfg.set_rotation_time_daily("23:30");
                 
-                // Опционально: выбрать схему именования ротированных файлов (по индексу или дате и времени)
+                // Name rotated files by date and time.
                 cfg.set_rotation_naming_scheme(quill::RotatingFileSinkConfig::RotationNamingScheme::DateAndTime);
                 
                 return cfg;
             }());
 
-        // Вектор синков для логгера
+        // Logger sinks.
         std::vector<std::shared_ptr<quill::Sink>> sinks { std::move(rotating_file_sink) };
 
         if (!config.interactive) {
-            // Консольный синк
+            // Console sink.
             auto console_sink = quill::Frontend::create_or_get_sink<quill::ConsoleSink>("console_sink", []() {
                 quill::ConsoleSinkConfig config;
-                // Принудительно включаем цвета
+                // Enable ANSI colors.
                 config.set_colour_mode(quill::ConsoleSinkConfig::ColourMode::Always);
-                // Устанавливаем кастомные цвета
+                // Use severity-specific colors.
                 config.set_colours(get_colors_for_quill());
 
                 return config;
             }());
             sinks.push_back(std::move(console_sink));
         } else {
-            // Самописный синк для FTXUI
+            // FTXUI log sink.
             auto ftxui_sink = quill::Frontend::create_or_get_sink<FtxuiLogSink>("ftxui_sink");
             sinks.push_back(std::move(ftxui_sink));
         }
 
-        // Регистрация основного логгера
+        // Register the main logger.
         _logger = quill::Frontend::create_or_get_logger(
             "root",
             std::move(sinks),
             format_options
         );
         
-        // Установка минимального уровня логирования
+        // Set the minimum log level.
         _logger->set_log_level(quill::LogLevel::Debug);
     }
 
-    // Перед завершением Quill сбрасывает все логи
+    // Flush pending log entries before shutdown.
     ~Logger() = default;
 
     quill::Logger* _logger{nullptr};

@@ -152,14 +152,14 @@ TEST(ConfigGrammar, PreservesValidChordsAndNegativeCoordinates) {
 TEST(ConfigDiagnostics, IncludesLayerAndKeyInParseError) {
     auto config = two_buttons();
     config.layers[0].buttons.values[1] = "bad-not-a-key";
-    const auto result = run_device_operation("Ошибка записи", "OK", [&] {
+    const auto result = run_device_operation("Write error", "OK", [&] {
         DeviceConfigValuesParser::instance().parse_config(config);
     });
     EXPECT_FALSE(result.ok);
     EXPECT_NE(result.exit_code(), 0);
-    EXPECT_NE(result.message.find("Слой 1"), std::string::npos);
-    EXPECT_NE(result.message.find("Клавиша 2"), std::string::npos);
-    EXPECT_EQ(run_device_operation("Ошибка", "OK", [] {}).exit_code(), 0);
+    EXPECT_NE(result.message.find("Layer 1"), std::string::npos);
+    EXPECT_NE(result.message.find("Key 2"), std::string::npos);
+    EXPECT_EQ(run_device_operation("Error", "OK", [] {}).exit_code(), 0);
 }
 
 TEST(ConfigDiagnostics, RejectsMalformedLayerNumbers) {

@@ -9,7 +9,7 @@
     {
       "name": "base-ninja",
       "hidden": true,
-      "description": "Базовый пресет для Linux с генератором Ninja",
+      "description": "Base Linux preset using Ninja",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
@@ -19,7 +19,7 @@
     {
       "name": "base-makefiles",
       "hidden": true,
-      "description": "Базовый пресет для Linux с генератором Unix Makefiles",
+      "description": "Base Linux preset using Unix Makefiles",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
@@ -29,7 +29,7 @@
     {
       "name": "tidy-enabled",
       "hidden": true,
-      "description": "Включение статического анализа через clang-tidy",
+      "description": "Enable static analysis with clang-tidy",
       "cacheVariables": {
         "CMAKE_CXX_CLANG_TIDY": "clang-tidy;--header-filter=${sourceDir}/src/.*"
       }
@@ -37,7 +37,7 @@
     {
       "name": "clang-debug",
       "displayName": "Clang Debug",
-      "description": "Сборка Clang в режиме отладки",
+      "description": "Clang debug build",
       "inherits": ["base-ninja"],
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -48,7 +48,7 @@
     {
       "name": "clang-debug-tidy",
       "displayName": "Clang Debug with Clang-tidy",
-      "description": "Сборка Clang в режиме отладки с проверками clang-tidy",
+      "description": "Clang debug build with clang-tidy",
       "inherits": ["base-ninja", "tidy-enabled"],
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -59,7 +59,7 @@
     {
       "name": "clang-release",
       "displayName": "Clang Release",
-      "description": "Сборка Clang с оптимизацией",
+      "description": "Clang optimized build",
       "inherits": "base-ninja",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
@@ -70,7 +70,7 @@
     {
       "name": "gcc-debug",
       "displayName": "GCC Debug",
-      "description": "Сборка GCC в режиме отладки",
+      "description": "GCC debug build",
       "inherits": ["base-ninja"],
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -81,7 +81,7 @@
     {
       "name": "gcc-release",
       "displayName": "GCC Release",
-      "description": "Сборка GCC с оптимизацией",
+      "description": "GCC optimized build",
       "inherits": "base-ninja",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",

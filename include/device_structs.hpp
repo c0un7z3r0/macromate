@@ -7,6 +7,7 @@
 
 #include <magic_enum/magic_enum.hpp>
 
+/// Native LED behavior identifiers.
 enum class LedMode : uint8_t {
     Off = 0,
     Backlight = 1,
@@ -15,6 +16,7 @@ enum class LedMode : uint8_t {
     Press
 };
 
+/// Predefined LED color identifiers, not arbitrary RGB values.
 enum class LedColor : uint8_t {
     White = 0,
     Red = 1,
@@ -52,19 +54,21 @@ static size_t get_enum_as_uint_from_string(const std::string& to_parse) {
     return ~0UL;
 }
 
+/// Action type stored in a HID mapping.
 enum class KeyType : uint8_t {
     WellKnownKey = 0x01,
     MultimediaKey = 0x02,
     Mouse = 0x03,
 };
 
-// A decoded report, independent of the wire layout and host alignment.
+/// A decoded report, independent of the wire layout and host alignment.
 struct DecodedKeyMapping {
     uint8_t key_id{};
     uint8_t layer{};
     std::string value;
 };
 
+/// USB keyboard modifier bitmap.
 enum class KeyModMask : uint8_t {
     Ctrl   = 0b00000001,
     Shift  = 0b00000010,
@@ -84,6 +88,7 @@ namespace magic_enum::customize {
     };
 }
 
+/// USB HID keyboard usage codes supported by the text grammar.
 enum class WellKnownCode : uint8_t {
     A = 0x04,
     B,
@@ -207,6 +212,7 @@ namespace magic_enum::customize {
     };
 }
 
+/// USB HID consumer usage codes supported by the text grammar.
 enum class MultimediaCode : uint16_t {
     ScreenBrightnessUp = 0x6f,
     ScreenBrightnessDown = 0x70,
@@ -237,6 +243,7 @@ namespace magic_enum::customize {
     };
 }
 
+/// Mouse button bit mask.
 enum class MouseClickCode :  uint8_t {
     Left = 0x01,
     Right = 0x02,
@@ -268,7 +275,7 @@ static void append_key_mod_to(std::string& str, uint8_t key_mod) {
 static void append_key_code_to(std::string& str, uint8_t key_code) {
     const auto name = magic_enum::enum_name(static_cast<WellKnownCode>(key_code));
     if (name.empty()) {
-        throw std::runtime_error("Неизвестный HID-код клавиши: " + std::to_string(key_code));
+        throw std::runtime_error("Unknown HID keyboard usage: " + std::to_string(key_code));
     }
     str.append(name);
 }
@@ -276,7 +283,7 @@ static void append_key_code_to(std::string& str, uint8_t key_code) {
 static void append_multimedia_key_code_to(std::string& str, uint16_t key_code) {
     const auto name = magic_enum::enum_name(static_cast<MultimediaCode>(key_code));
     if (name.empty()) {
-        throw std::runtime_error("Неизвестный мультимедийный HID-код: " + std::to_string(key_code));
+        throw std::runtime_error("Unknown HID consumer usage: " + std::to_string(key_code));
     }
     str.append(name);
 }
@@ -319,6 +326,7 @@ static void append_mouse_wheel_to(std::string& str, int8_t wheel) {
     str.append(")");
 }
 
+/// One keyboard modifier/usage pair, independent of wire alignment.
 struct KeyModAndCodeData {
     uint8_t key_mod;    // 11
     uint8_t key_code;   // 12
@@ -340,6 +348,7 @@ struct KeyModAndCodeData {
     }
 };
 
+/// Decoded mouse action fields.
 struct MouseData {
     uint8_t key_mod;    // 11
     uint8_t key_code;   // 12

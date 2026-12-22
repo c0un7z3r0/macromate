@@ -12,6 +12,9 @@
 #include "device_config_values_parser.hpp"
 #include "device_structs.hpp"
 
+/// Codec for the 8890 protocol. Configuration reading is not supported.
+/// A keyboard sequence begins with a separate zero-modifier/zero-usage
+/// reset report at index 0, followed by up to five user steps.
 class Protocol_8890 : BaseDeviceProto {
     public:
         static constexpr const auto& descriptor = device_descriptor(DeviceModel::P8890);
@@ -54,34 +57,41 @@ class Protocol_8890 : BaseDeviceProto {
             0x03, 0xaa, 0xaa
         };
 
+        /// No layout query is available for this protocol.
         static OptionalDevicePacket make_device_type_packet() {
-            // Чтение через этот протокол пока не реализовано
+            // Configuration readback is not supported by this protocol.
             return std::nullopt;
         }
 
+        /// Unsupported operation; throws std::runtime_error.
         static void parse_device_type_response(std::span<const uint8_t>, DeviceType&) {
-            throw std::runtime_error("Чтение через протокол 8890 не поддерживается.");
+            throw std::runtime_error("Configuration readback is not supported by the 8890 protocol.");
         }
 
+        /// No configuration read report is available.
         static OptionalDevicePacket make_read_config_packet(DeviceType& device_type, uint8_t layer) {
-            // Чтение через этот протокол пока не реализовано
+            // Configuration readback is not supported by this protocol.
             return std::nullopt;
         }
 
+        /// Unsupported operation; throws std::runtime_error.
         static DecodedKeyMapping decode_read_config_response(std::span<const uint8_t>) {
-            throw std::runtime_error("Чтение через протокол 8890 не поддерживается.");
+            throw std::runtime_error("Configuration readback is not supported by the 8890 protocol.");
         }
 
+        /// Unsupported operation; throws std::runtime_error.
         static void parse_read_config_response(const uint8_t*, size_t, std::string&) {
-            throw std::runtime_error("Чтение через протокол 8890 не поддерживается.");
+            throw std::runtime_error("Configuration readback is not supported by the 8890 protocol.");
         }
 
+        /// Build the LED start report for a one-based layer.
         static OptionalDevicePacket make_start_led_packet(uint8_t layer) {
             auto packet = get_packet(start_led);
             packet[2] = layer;
             return packet;
         }
 
+        /// Encode the native LED mode; the 8890 does not accept a color field.
         static DevicePacket make_set_led_packet(uint8_t layer, LedMode mode, LedColor color) {
             uint8_t mode_byte = static_cast<uint8_t>(mode);
             if (mode_byte > capabilities.max_native_led_mode) {
@@ -92,16 +102,19 @@ class Protocol_8890 : BaseDeviceProto {
             return packet;
         }
 
+        /// Build the LED completion report.
         static DevicePacket make_end_led_packet() {
             return get_packet(end_led);
         }
 
+        /// Build the binding start report for the layer.
         static OptionalDevicePacket make_start_key_bind_packet(uint8_t layer) {
             auto packet = get_packet(start_key_bind);
             packet[2] = layer;
             return packet;
         }
 
+        /// Encode a binding; keyboard steps follow a protocol-only index-zero reset.
         static std::vector<DevicePacket> make_key_bind_packet(KeyConfigObject& object, uint8_t layer) {
             // keyboard:    0x03, key_id, (layer[1..3] << 4) | type of expansion(1), length of expansion, num in expansion list, modifiers, code
             // media:       0x03, key_id, (layer[1..3] << 4) | type of expansion(2), low,                 high
@@ -120,7 +133,7 @@ class Protocol_8890 : BaseDeviceProto {
             if ((!keyboard && count != 1) ||
                 (keyboard && !std::all_of(object.keys.begin(), object.keys.end(),
                     [](const auto& key) { return is_keyboard_action(key.type); }))) {
-                throw std::runtime_error("Протокол 8890 не поддерживает такую последовательность макроса.");
+                throw std::runtime_error("The 8890 protocol does not support this macro sequence.");
             }
 
             const auto exp_len = static_cast<uint8_t>(count);
@@ -199,6 +212,7 @@ class Protocol_8890 : BaseDeviceProto {
             return result;
         }
 
+        /// Build the binding completion sequence.
         static std::vector<DevicePacket> make_end_key_bind_packets() {
             return make_packet_sequence(end_key_bind);
         }

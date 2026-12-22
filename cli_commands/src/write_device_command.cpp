@@ -43,7 +43,7 @@ int WriteDeviceCommand::execute() {
     uint16_t vid = get_id(vid_);
     uint16_t pid = get_id(pid_);
 
-    LOG_D("Запись конфига устройства из файла: {}.", file_);
+    LOG_D("Writing device configuration from file: {}.", file_);
 
     return write_device_config(vid, pid, file_, path_, serial_);
 }

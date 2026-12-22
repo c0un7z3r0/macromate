@@ -3,6 +3,7 @@
 #include <atomic>
 #include <memory>
 
+/// Application settings shared by CLI and TUI.
 struct Settings {
     bool interactive;
 
@@ -11,17 +12,21 @@ struct Settings {
     }
 };
 
+/// Thread-safe publication of immutable settings snapshots.
 class SettingsManager {
 public:
+    /// Return the application-wide settings manager.
     static SettingsManager& instance() {
         static SettingsManager instance;
         return instance;
     }
 
+    /// Get the current immutable settings snapshot.
     std::shared_ptr<const Settings> get() const {
         return settings_.load();
     }
 
+    /// Atomically publish a new settings snapshot.
     void update(Settings new_settings) {
         auto new_snapshot =
             std::make_shared<const Settings>(

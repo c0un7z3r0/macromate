@@ -8,7 +8,7 @@
 void ReadDeviceCommand::setup(CLI::App& parent) {
     command_ = parent.add_subcommand(
         "read-device",
-        "Get device config to file"
+        "Read all supported device layers into a configuration file"
     );
 
     command_->add_option(
@@ -31,8 +31,6 @@ void ReadDeviceCommand::setup(CLI::App& parent) {
 
     command_->add_option("--path", path_, "Exact HIDAPI interface path");
     command_->add_option("--serial", serial_, "Device serial number (UTF-8)");
-    command_->add_option("--layers", layers_, "Exact number of layers to read")
-        ->check(CLI::Range(1, static_cast<int>(max_supported_layers())));
 }
 
 bool ReadDeviceCommand::selected() const {
@@ -43,7 +41,7 @@ int ReadDeviceCommand::execute() {
     uint16_t vid = get_id(vid_);
     uint16_t pid = get_id(pid_);
 
-    LOG_D("Чтение конфига устройства в файл: {}.", file_);
+    LOG_D("Reading device configuration into file: {}.", file_);
 
-    return read_device_config(vid, pid, file_, path_, serial_, static_cast<size_t>(layers_));
+    return read_device_config(vid, pid, file_, path_, serial_);
 }
