@@ -20,7 +20,7 @@ and LED mode programming. Actual layouts and firmware behavior may vary.
 - Linux with HIDAPI's hidraw backend and development headers.
 - A C++23 compiler and standard library, including `std::format` and
   `std::expected`.
-- CMake 3.21 or newer, pkg-config, Git and Ninja (for the supplied presets).
+- CMake 3.31 or newer (required by Glaze), pkg-config, Git and Ninja (for the supplied presets).
 - Internet access for the initial CPM dependency download, or a populated
   CPM source cache.
 - Doxygen only if building API documentation.

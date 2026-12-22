@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.31)
 project(MacroMate VERSION 1.0.0 DESCRIPTION "Linux HID macropad configurator"
     HOMEPAGE_URL "https://github.com/c0un7z3r0/macromate" LANGUAGES CXX)
 

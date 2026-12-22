@@ -7,7 +7,7 @@ arch=('x86_64')
 url='https://github.com/c0un7z3r0/macromate'
 license=('MIT')
 depends=('glibc' 'libgcc' 'libstdc++' 'hidapi')
-makedepends=('cmake' 'ninja' 'git' 'pkgconf')
+makedepends=('cmake>=3.31' 'ninja' 'git' 'pkgconf')
 options=('!debug')
 source=("${pkgname}-${pkgver}-source.tar.gz::${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}-source.tar.gz")
 sha256sums=('@SOURCE_SHA256@')

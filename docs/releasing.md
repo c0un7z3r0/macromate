@@ -112,8 +112,22 @@ MACROMATE_ENABLE_SANITIZERS=ON scripts/build.sh build/sanitized Debug full clang
 python3 tests/release_tools_test.py
 ```
 
-In Ubuntu 24.04, install GCC 14, build-essential, CMake, Ninja, Git,
-pkg-config, libhidapi-dev and dpkg-dev. Build a DEB or a portable tarball:
+In Ubuntu 24.04, install GCC 14, build-essential, Ninja, Git,
+pkg-config, libhidapi-dev, dpkg-dev and python3-venv. The system CMake
+3.28 is too old for Glaze 8.3.0. Use CMake 3.31 or newer, or install the
+same pinned CMake 3.31.10 toolchain as the release workflow into a
+private virtual environment. This provides cmake, ctest and cpack
+without changing the distro, compiler or runtime package dependencies:
+
+```sh
+python3 -m venv "$HOME/.venvs/macromate-cmake"
+"$HOME/.venvs/macromate-cmake/bin/python" -m pip install \
+  --require-hashes --only-binary=:all: -r packaging/cmake-ubuntu24.04.txt
+. "$HOME/.venvs/macromate-cmake/bin/activate"
+cmake --version
+```
+
+Build a DEB or a portable tarball:
 
 ```sh
 scripts/build-package.sh DEB ubuntu24.04 build/pkg-deb dist/deb g++-14

@@ -66,6 +66,17 @@ class ReleaseToolsTest(unittest.TestCase):
         self.script("release-source.sh", out)
         return out
 
+    def test_cmake_minimum_and_pinned_ubuntu_toolchain(self):
+        presets = json.loads((ROOT / "CMakePresets.json").read_text())
+        minimum = presets["cmakeMinimumRequired"]
+        version = f"{minimum['major']}.{minimum['minor']}"
+        self.assertIn(f"cmake_minimum_required(VERSION {version})",
+                      (ROOT / "CMakeLists.txt").read_text())
+        self.assertIn(f"'cmake>={version}'", (ROOT / "packaging/arch/PKGBUILD.in").read_text())
+        pinned = (ROOT / "packaging/cmake-ubuntu24.04.txt").read_text()
+        self.assertRegex(pinned, r"(?m)^cmake==3\.31\.10 --hash=sha256:[0-9a-f]{64}$")
+        self.assertGreaterEqual((3, 31), (minimum["major"], minimum["minor"]))
+
     def test_version(self):
         self.assertEqual(self.script("project-version.sh"), "1.2.3")
         self.assertEqual(self.script("project-version.sh", "-", input_text="project(MacroMate VERSION 2.0.10)\n"), "2.0.10")

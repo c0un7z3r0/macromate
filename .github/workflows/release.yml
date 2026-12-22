@@ -83,8 +83,12 @@ jobs:
           case "$IMAGE" in
             ubuntu:*|debian:*)
               apt-get update
+              cmake_dependency=cmake
+              if [[ "$IMAGE" == ubuntu:24.04 ]]; then
+                cmake_dependency=python3-venv
+              fi
               apt-get install -y --no-install-recommends build-essential "$COMPILER" \
-                cmake ninja-build pkg-config git ca-certificates libhidapi-dev \
+                "$cmake_dependency" ninja-build pkg-config git ca-certificates libhidapi-dev \
                 dpkg-dev
               ;;
             fedora:*)
@@ -97,6 +101,21 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
+      - name: Install pinned CMake tools for Ubuntu 24.04
+        if: matrix.image == 'ubuntu:24.04'
+        run: |
+          set -euo pipefail
+          # Ubuntu Noble ships CMake 3.28; Glaze 8.3.0 needs 3.31+.
+          # Keep the distribution and GCC 14 unchanged for binary compatibility.
+          python3 -m venv /opt/macromate-cmake
+          /opt/macromate-cmake/bin/python -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r packaging/cmake-ubuntu24.04.txt
+          echo /opt/macromate-cmake/bin >> "$GITHUB_PATH"
+      - name: Verify CMake toolchain
+        run: |
+          cmake --version
+          ctest --version
+          cpack --version
       - name: Build, test and package
         env:
           FORMAT: ${{ matrix.format }}
