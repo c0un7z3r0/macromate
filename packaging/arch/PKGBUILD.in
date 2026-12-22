@@ -1,0 +1,31 @@
+# Maintainer: Dmitry Salmin <salmin.dmitriy@gmail.com>
+pkgname=macromate
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Linux HID macropad configurator with CLI and TUI'
+arch=('x86_64')
+url='https://github.com/c0un7z3r0/macromate'
+license=('MIT')
+depends=('glibc' 'libgcc' 'libstdc++' 'hidapi')
+makedepends=('cmake' 'ninja' 'git' 'pkgconf')
+options=('!debug')
+source=("${pkgname}-${pkgver}-source.tar.gz::${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}-source.tar.gz")
+sha256sums=('@SOURCE_SHA256@')
+
+build() {
+    cmake -S "$srcdir/$pkgname-$pkgver" -B "$srcdir/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ \
+        -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_DOCDIR=share/doc/macromate \
+        -DBUILD_SHARED_LIBS=OFF -DMACROMATE_BUILD_CLI=ON -DMACROMATE_BUILD_TUI=ON \
+        -DMACROMATE_BUILD_TESTS=ON -DMACROMATE_BUILD_DOCS=OFF \
+        -DMACROMATE_INSTALL_NATIVE_RULES=ON
+    cmake --build "$srcdir/build" --parallel "${MACROMATE_BUILD_JOBS:-2}"
+}
+
+check() {
+    ctest --test-dir "$srcdir/build" --output-on-failure --no-tests=error
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+}

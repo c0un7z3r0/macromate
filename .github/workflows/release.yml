@@ -1,0 +1,330 @@
+name: Release packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      build: ${{ steps.meta.outputs.build }}
+      verify: ${{ steps.meta.outputs.verify }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(scripts/project-version.sh)"
+          commit="$(git rev-parse HEAD)"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            scripts/validate-release-ref.sh "$GITHUB_REF"
+          fi
+          scripts/release-notes.sh "$version" > /tmp/macromate-release-notes.md
+          test -s /tmp/macromate-release-notes.md
+          build="$(jq -ce '{include: .build}' packaging/targets.json)"
+          verify="$(jq -ce '{include: .verify}' packaging/targets.json)"
+          {
+            echo "version=$version"
+            echo "commit=$commit"
+            echo "build=$build"
+            echo "verify=$verify"
+          } >> "$GITHUB_OUTPUT"
+      - name: Create committed source archive and PKGBUILD
+        run: scripts/release-source.sh dist/source
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-source
+          path: dist/source/
+          if-no-files-found: error
+          compression-level: 0
+
+  ci:
+    needs: source
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: source
+    name: ${{ matrix.format }} / ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.source.outputs.build) }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      MACROMATE_BUILD_JOBS: "2"
+    steps:
+      - name: Install build dependencies
+        env:
+          IMAGE: ${{ matrix.image }}
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          case "$IMAGE" in
+            ubuntu:*|debian:*)
+              apt-get update
+              apt-get install -y --no-install-recommends build-essential "$COMPILER" \
+                cmake ninja-build pkg-config git ca-certificates libhidapi-dev \
+                dpkg-dev
+              ;;
+            fedora:*)
+              dnf install -y gcc-c++ cmake ninja-build pkgconf-pkg-config git \
+                ca-certificates hidapi-devel rpm-build cpio tar gzip
+              ;;
+            *) echo "Unsupported build image: $IMAGE" >&2; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Build, test and package
+        env:
+          FORMAT: ${{ matrix.format }}
+          TARGET: ${{ matrix.target }}
+          COMPILER: ${{ matrix.compiler }}
+        run: scripts/build-package.sh "$FORMAT" "$TARGET" build/package dist/package "$COMPILER"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bin-${{ matrix.format }}-${{ matrix.target }}
+          path: dist/package/
+          if-no-files-found: error
+          compression-level: 0
+
+  arch:
+    needs: source
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACROMATE_BUILD_JOBS: "2"
+    steps:
+      - name: Install Arch Linux build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel cmake ninja git pkgconf hidapi
+          useradd --create-home --shell /bin/bash macromate-builder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-source
+          path: dist/source
+      - name: Build Arch package as an unprivileged user
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          cp "dist/source/macromate-$VERSION-source.tar.gz" dist/source/PKGBUILD "$work"
+          chown -R macromate-builder:macromate-builder "$work"
+          export MACROMATE_BUILD_JOBS
+          runuser -u macromate-builder -- bash -euc '
+            cd "$1"
+            export SRCDEST="$PWD" PKGDEST="$PWD"
+            makepkg --noconfirm --cleanbuild --clean
+            makepkg --printsrcinfo > .SRCINFO
+          ' _ "$work"
+          mkdir -p dist/arch
+          install -m 0644 "$work/macromate-$VERSION-1-x86_64.pkg.tar.zst" dist/arch/
+          # GitHub Releases may normalize leading dots in asset names.
+          install -m 0644 "$work/.SRCINFO" dist/arch/SRCINFO
+          mkdir -p "$work/extracted"
+          bsdtar -xf "dist/arch/macromate-$VERSION-1-x86_64.pkg.tar.zst" -C "$work/extracted"
+          scripts/check-install.sh "$work/extracted/usr" "$VERSION" full OFF ON
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-arch
+          path: dist/arch/
+          if-no-files-found: error
+          compression-level: 0
+
+  verify:
+    needs: [source, package, arch]
+    name: Install / ${{ matrix.image }} / ${{ matrix.format }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.source.outputs.verify) }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Prepare clean verification container
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          case "$IMAGE" in
+            ubuntu:*|debian:*)
+              apt-get update
+              apt-get install -y --no-install-recommends git ca-certificates tar gzip
+              ;;
+            fedora:*)
+              dnf install -y git ca-certificates tar gzip
+              ;;
+            archlinux:*)
+              pacman -Syu --noconfirm --needed git ca-certificates tar gzip
+              ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ matrix.format == 'ARCH' && 'release-arch' || format('release-bin-{0}-{1}', matrix.format, matrix.target) }}
+          path: dist/verify
+      - name: Install using the distribution package manager
+        env:
+          FORMAT: ${{ matrix.format }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          file="$PWD/dist/verify/$(scripts/package-name.sh "$FORMAT" "$VERSION")"
+          case "$FORMAT" in
+            DEB) apt-get install -y "$file" ;;
+            RPM) dnf install -y "$file" ;;
+            ARCH) pacman -U --noconfirm "$file" ;;
+            TGZ)
+              apt-get install -y --no-install-recommends libhidapi-hidraw0 libstdc++6 libgcc-s1
+              mkdir -p dist/extracted
+              tar -xzf "$file" -C dist/extracted
+              ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$FORMAT" == TGZ ]]; then
+            scripts/check-install.sh "$PWD/dist/extracted/macromate-$VERSION-linux-x86_64" "$VERSION" full OFF OFF
+            rm -rf dist/extracted
+          else
+            scripts/check-install.sh /usr "$VERSION" full OFF ON
+            case "$FORMAT" in
+              DEB) apt-get remove -y macromate ;;
+              RPM) dnf remove -y macromate ;;
+              ARCH) pacman -R --noconfirm macromate ;;
+            esac
+            scripts/check-uninstall.sh /usr
+          fi
+
+  collect:
+    needs: [source, ci, package, arch, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist/release
+      - name: Check release asset set and calculate SHA-256 checksums
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+          COMMIT: ${{ needs.source.outputs.commit }}
+        run: |
+          python3 scripts/check-release-assets.py dist/release "$VERSION" "$COMMIT"
+          cd dist/release
+          LC_ALL=C sha256sum -- * > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macromate-release-${{ needs.source.outputs.version }}
+          path: dist/release/
+          if-no-files-found: error
+          compression-level: 0
+
+  prepare-pages:
+    needs: collect
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: macromate-doxygen
+          path: dist/pages
+      - name: Verify the documentation entry point
+        run: test -s dist/pages/index.html
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: dist/pages
+
+  deploy-pages:
+    needs: prepare-pages
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: macromate-pages
+      cancel-in-progress: false
+    steps:
+      - name: Deploy API documentation
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  publish:
+    needs: [source, collect, deploy-pages]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: macromate-release-${{ needs.source.outputs.version }}
+          path: dist/release
+      - name: Create draft release for the existing Git tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "v$VERSION" ]]
+          (cd dist/release && sha256sum --check SHA256SUMS)
+          notes="$(mktemp)"
+          scripts/release-notes.sh "$VERSION" > "$notes"
+          gh release create "$GITHUB_REF_NAME" dist/release/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "MacroMate $VERSION" --notes-file "$notes"

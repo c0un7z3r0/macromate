@@ -1,0 +1,4 @@
+# Keep personal test configuration and accumulated logs out of public source archives.
+/test.toml export-ignore
+*.log export-ignore
+/.vscode export-ignore

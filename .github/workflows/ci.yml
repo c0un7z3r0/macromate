@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: gcc-debug, compiler: g++, config: Debug, profile: full, docs: "OFF", sanitizers: "OFF"}
+          - {id: gcc-release, compiler: g++, config: Release, profile: full, docs: "ON", sanitizers: "OFF"}
+          - {id: gcc-cli, compiler: g++, config: Release, profile: cli, docs: "OFF", sanitizers: "OFF"}
+          - {id: gcc-tui, compiler: g++, config: Release, profile: tui, docs: "OFF", sanitizers: "OFF"}
+          - {id: clang-debug, compiler: clang++, config: Debug, profile: full, docs: "OFF", sanitizers: "OFF"}
+          - {id: clang-release, compiler: clang++, config: Release, profile: full, docs: "OFF", sanitizers: "OFF"}
+          - {id: clang-cli, compiler: clang++, config: Release, profile: cli, docs: "OFF", sanitizers: "OFF"}
+          - {id: clang-tui, compiler: clang++, config: Release, profile: tui, docs: "OFF", sanitizers: "OFF"}
+          - {id: clang-asan-ubsan, compiler: clang++, config: Debug, profile: full, docs: "OFF", sanitizers: "ON"}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      MACROMATE_BUILD_JOBS: "2"
+      MACROMATE_BUILD_DOCS: ${{ matrix.docs }}
+      MACROMATE_ENABLE_SANITIZERS: ${{ matrix.sanitizers }}
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+    steps:
+      - name: Install system build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential clang cmake ninja-build \
+            pkg-config git ca-certificates libhidapi-dev doxygen
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, test and verify staged installation
+        env:
+          COMPILER: ${{ matrix.compiler }}
+          CONFIG: ${{ matrix.config }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          "$COMPILER" --version
+          scripts/build.sh build/ci "$CONFIG" "$PROFILE" "$COMPILER"
+      - name: Upload CTest logs on failure
+        if: failure() && matrix.profile == 'full'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-${{ matrix.id }}
+          path: build/ci/Testing/Temporary/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload API documentation
+        if: matrix.docs == 'ON'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macromate-doxygen
+          path: build/ci/docs/html/
+          if-no-files-found: error
+
+  release-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test release scripts and package metadata
+        run: |
+          for script in scripts/*.sh packaging/arch/PKGBUILD.in; do bash -n "$script"; done
+          python3 tests/release_tools_test.py

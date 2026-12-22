@@ -1,0 +1,18 @@
+{
+  "build": [
+    {"format": "DEB", "target": "ubuntu24.04", "image": "ubuntu:24.04", "compiler": "g++-14"},
+    {"format": "RPM", "target": "fedora44", "image": "fedora:44", "compiler": "g++"},
+    {"format": "TGZ", "target": "linux", "image": "ubuntu:24.04", "compiler": "g++-14"}
+  ],
+  "verify": [
+    {"format": "DEB", "target": "ubuntu24.04", "image": "ubuntu:24.04"},
+    {"format": "DEB", "target": "ubuntu24.04", "image": "ubuntu:26.04"},
+    {"format": "DEB", "target": "ubuntu24.04", "image": "debian:13"},
+    {"format": "RPM", "target": "fedora44", "image": "fedora:44"},
+    {"format": "RPM", "target": "fedora44", "image": "fedora:45"},
+    {"format": "ARCH", "target": "archlinux", "image": "archlinux:base"},
+    {"format": "TGZ", "target": "linux", "image": "ubuntu:24.04"},
+    {"format": "TGZ", "target": "linux", "image": "ubuntu:26.04"},
+    {"format": "TGZ", "target": "linux", "image": "debian:13"}
+  ]
+}

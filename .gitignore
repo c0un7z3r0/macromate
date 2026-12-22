@@ -1,6 +1,3 @@
-# Created by https://www.toptal.com/developers/gitignore/api/c,c++
-# Edit at https://www.toptal.com/developers/gitignore?templates=c,c++
-
 # Build directory
 build/
 
@@ -83,4 +80,5 @@ dkms.conf
 
 # Executables
 
-# End of https://www.toptal.com/developers/gitignore/api/c,c++
+# Local package and release artifacts
+/dist/

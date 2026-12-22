@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
-project(MacroMate VERSION 1.0.0 LANGUAGES CXX)
+project(MacroMate VERSION 1.0.0 DESCRIPTION "Linux HID macropad configurator"
+    HOMEPAGE_URL "https://github.com/c0un7z3r0/macromate" LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -15,12 +16,22 @@ option(MACROMATE_BUILD_CLI "Build the command-line application" ON)
 option(MACROMATE_BUILD_TUI "Build the terminal interface" ON)
 option(MACROMATE_BUILD_TESTS "Build regression tests" ON)
 option(MACROMATE_BUILD_DOCS "Build Doxygen HTML documentation" OFF)
+option(MACROMATE_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(MACROMATE_INSTALL_NATIVE_RULES "Install udev rules in the native system package layout" OFF)
 set(MACROMATE_COMPILE_DEFINITIONS "" CACHE STRING "Semicolon-separated preprocessor definitions for MacroMate targets")
 configure_file(cmake/version.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/macromate/version.hpp" @ONLY)
 add_library(macromate-build-options INTERFACE)
 target_include_directories(macromate-build-options INTERFACE
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>")
 target_compile_definitions(macromate-build-options INTERFACE ${MACROMATE_COMPILE_DEFINITIONS})
+if(MACROMATE_ENABLE_SANITIZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+        message(FATAL_ERROR "Sanitizers require GCC or Clang")
+    endif()
+    target_compile_options(macromate-build-options INTERFACE
+        -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(macromate-build-options INTERFACE -fsanitize=address,undefined)
+endif()
 
 # Find the pkg-config tool to help locate hidapi
 find_package(PkgConfig REQUIRED)
@@ -165,11 +176,18 @@ endif()
 if(TARGET macromate-tui)
     install(TARGETS macromate-tui RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
-install(FILES README.md LICENSE "${THIRD_PARTY_NOTICES_FILE}"
+install(FILES README.md CHANGELOG.md LICENSE "${THIRD_PARTY_NOTICES_FILE}"
     DESTINATION "${CMAKE_INSTALL_DOCDIR}")
-install(FILES docs/config-bindings.md DESTINATION "${CMAKE_INSTALL_DOCDIR}/docs")
+install(FILES docs/config-bindings.md docs/releasing.md DESTINATION "${CMAKE_INSTALL_DOCDIR}/docs")
 # Stage the rules as data; never modify /etc or reload udev during installation.
 install(FILES udev/70-macromate.rules DESTINATION "${CMAKE_INSTALL_DATADIR}/macromate/udev")
+if(MACROMATE_INSTALL_NATIVE_RULES)
+    # Native packages are installed explicitly by a package manager. Neither
+    # configure/build nor staged installation reloads udev or writes to /etc.
+    install(FILES udev/70-macromate.rules DESTINATION "lib/udev/rules.d")
+    install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/macromate")
+    install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME copyright)
+endif()
 
 if(MACROMATE_BUILD_DOCS)
     find_package(Doxygen REQUIRED)
@@ -182,4 +200,11 @@ if(MACROMATE_BUILD_DOCS)
         VERBATIM)
     install(DIRECTORY "${MACROMATE_DOCS_OUTPUT_DIR}/html/"
         DESTINATION "${CMAKE_INSTALL_DOCDIR}/api" OPTIONAL)
+endif()
+
+
+# Release packages include both applications. Normal partial builds remain valid.
+if(MACROMATE_BUILD_CLI AND MACROMATE_BUILD_TUI AND
+        CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    include(cmake/Packaging.cmake)
 endif()

@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Exercise release helpers without building binaries or accessing hardware."""
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def run(*args, cwd=ROOT, ok=True, input_text=None):
+    result = subprocess.run(args, cwd=cwd, input=input_text, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if (result.returncode == 0) != ok:
+        raise AssertionError(f"{args}: exit {result.returncode}\n{result.stdout}\n{result.stderr}")
+    return result.stdout.strip()
+
+
+def put(root, name, contents="test\n", executable=False):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    if executable:
+        path.chmod(0o755)
+    return path
+
+
+class ReleaseToolsTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.work = Path(self.temp.name)
+        self.repo = self.work / "repo"
+        self.repo.mkdir()
+        shutil.copytree(ROOT / "scripts", self.repo / "scripts")
+        shutil.copytree(ROOT / "packaging", self.repo / "packaging")
+        shutil.copyfile(ROOT / ".gitattributes", self.repo / ".gitattributes")
+        put(self.repo, "CMakeLists.txt", "project(MacroMate VERSION 1.2.3 LANGUAGES CXX)\n")
+        put(self.repo, "CHANGELOG.md", "## [1.2.30] - Other\nWrong\n## [1.2.3] - Release\n\n- Feature\n"
+            "## [1.2.2]\nOld\n")
+        put(self.repo, "src/main.cpp", "committed source\n")
+        put(self.repo, "test.toml")
+        put(self.repo, "accumulated.log")
+        put(self.repo, ".vscode/settings.json")
+        self.git("init", "--quiet")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "tag.gpgsign", "false")
+        self.git("add", ".")
+        self.git("commit", "--quiet", "-m", "Fixture")
+
+    def git(self, *args):
+        return run("git", *args, cwd=self.repo)
+
+    def script(self, name, *args, ok=True, input_text=None):
+        return run(str(self.repo / "scripts" / name), *map(str, args),
+                   cwd=self.repo, ok=ok, input_text=input_text)
+
+    def source(self, name="out"):
+        out = self.work / name
+        self.script("release-source.sh", out)
+        return out
+
+    def test_version(self):
+        self.assertEqual(self.script("project-version.sh"), "1.2.3")
+        self.assertEqual(self.script("project-version.sh", "-", input_text="project(MacroMate VERSION 2.0.10)\n"), "2.0.10")
+        for value in ("01.2.3", "1.2", "1.2.3.4", "1.2.3-rc1"):
+            with self.subTest(value=value):
+                self.script("project-version.sh", "-", ok=False,
+                            input_text=f"project(MacroMate VERSION {value})\n")
+        self.script("project-version.sh", "-", ok=False, input_text="project(MacroMate VERSION 1.0.0)\n" * 2)
+
+    def test_notes(self):
+        self.assertEqual(self.script("release-notes.sh", "1.2.3"), "- Feature")
+        self.script("release-notes.sh", "3.0.0", ok=False)
+        put(self.repo, "CHANGELOG.md", "## [1.2.3]\n\n## [1.2.2]\nOld\n")
+        self.script("release-notes.sh", "1.2.3", ok=False)
+
+    def test_annotated_matching_tag(self):
+        self.git("tag", "v1.2.3")
+        self.script("validate-release-ref.sh", "refs/tags/v1.2.3", ok=False)
+        self.git("tag", "-d", "v1.2.3")
+        self.git("tag", "-a", "v1.2.3", "-m", "Release")
+        self.script("validate-release-ref.sh", "refs/tags/v1.2.3")
+        self.script("validate-release-ref.sh", "refs/tags/v1.2.4", ok=False)
+        self.git("commit", "--allow-empty", "--quiet", "-m", "Different commit")
+        self.script("validate-release-ref.sh", "refs/tags/v1.2.3", ok=False)
+
+    def test_committed_sources_and_checksum(self):
+        first = self.source("first")
+        put(self.repo, "src/main.cpp", "uncommitted source\n")
+        put(self.repo, "CMakeLists.txt", "project(MacroMate VERSION 9.9.9)\n")
+        second = self.source("second")
+        filename = "macromate-1.2.3-source.tar.gz"
+        archive = first / filename
+        self.assertEqual(archive.read_bytes(), (second / filename).read_bytes())
+        self.assertEqual((first / "PKGBUILD").read_bytes(), (second / "PKGBUILD").read_bytes())
+        self.assertEqual((first / "SOURCE_COMMIT").read_text().strip(), self.git("rev-parse", "HEAD"))
+        with tarfile.open(archive, "r:gz") as source:
+            names = source.getnames()
+            self.assertTrue(all(n == "macromate-1.2.3" or n.startswith("macromate-1.2.3/") for n in names))
+            for forbidden in ("test.toml", "accumulated.log", ".vscode/settings.json"):
+                self.assertNotIn(f"macromate-1.2.3/{forbidden}", names)
+            with source.extractfile("macromate-1.2.3/src/main.cpp") as content:
+                self.assertEqual(content.read(), b"committed source\n")
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertIn(f"sha256sums=('{checksum}')", (first / "PKGBUILD").read_text())
+        self.assertIn("pkgver=1.2.3", (first / "PKGBUILD").read_text())
+
+    def test_package_names_and_matrix(self):
+        expected = {"DEB": "macromate_1.2.3-1_amd64.deb", "RPM": "macromate-1.2.3-1.x86_64.rpm",
+                    "ARCH": "macromate-1.2.3-1-x86_64.pkg.tar.zst", "TGZ": "macromate-1.2.3-linux-x86_64.tar.gz"}
+        for kind, filename in expected.items():
+            self.assertEqual(self.script("package-name.sh", kind, "1.2.3"), filename)
+        self.script("package-name.sh", "ZIP", "1.2.3", ok=False)
+        self.script("package-name.sh", "DEB", "01.2.3", ok=False)
+        targets = json.loads((self.repo / "packaging/targets.json").read_text())
+        builds = {(job["format"], job["target"]) for job in targets["build"]}
+        self.assertEqual(len(builds), 3)
+        self.assertEqual({job["format"] for job in targets["build"]}, {"DEB", "RPM", "TGZ"})
+        verified = {(job["format"], job["target"]) for job in targets["verify"]}
+        self.assertEqual(verified, builds | {("ARCH", "archlinux")})
+
+    def test_asset_set_rejects_mismatches(self):
+        output = self.source()
+        source_name = "macromate-1.2.3-source.tar.gz"
+        source = output / source_name
+        checksum = hashlib.sha256(source.read_bytes()).hexdigest()
+        srcinfo = put(output, "SRCINFO", f"""pkgbase = macromate
+\tpkgver = 1.2.3
+\tpkgrel = 1
+\tarch = x86_64
+\tsource = {source_name}::https://github.com/c0un7z3r0/macromate/releases/download/v1.2.3/{source_name}
+\tsha256sums = {checksum}
+
+pkgname = macromate
+""")
+        for kind in ("DEB", "RPM", "TGZ", "ARCH"):
+            put(output, self.script("package-name.sh", kind, "1.2.3"))
+        commit = self.git("rev-parse", "HEAD")
+
+        def check(ok=True, source_commit=commit):
+            run("python3", str(self.repo / "scripts/check-release-assets.py"), str(output),
+                "1.2.3", source_commit, ok=ok)
+        check()
+        check(False, "0" * 40)
+        unexpected = put(output, "unexpected")
+        check(False)
+        unexpected.unlink()
+        original = srcinfo.read_text()
+        srcinfo.unlink()
+        check(False)
+        srcinfo.write_text(original.replace("pkgver = 1.2.3", "pkgver = 1.2.2"))
+        check(False)
+        srcinfo.write_text(original)
+        source.write_bytes(source.read_bytes() + b"bad")
+        check(False)
+
+    def test_install_and_uninstall_checks(self):
+        prefix = self.work / "prefix"
+        for app in ("cli", "tui"):
+            put(prefix, f"bin/macromate-{app}", '#!/bin/sh\ncase "$1" in\n--version) echo "MacroMate 1.2.3";;\n--help) echo Help;;\n*) exit 1;;\nesac\n', True)
+        for file in ("README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.txt",
+                     "docs/config-bindings.md", "docs/releasing.md"):
+            put(prefix, f"share/doc/macromate/{file}")
+        put(prefix, "share/macromate/udev/70-macromate.rules")
+        self.script("check-install.sh", prefix, "1.2.3", "full", "OFF", "OFF")
+        library = put(prefix, "lib/x86_64-linux-gnu/libmacromate.a")
+        self.script("check-install.sh", prefix, "1.2.3", "full", "OFF", "OFF", ok=False)
+        library.unlink()
+        self.script("check-install.sh", prefix, "0.0.0", "full", "OFF", "OFF", ok=False)
+        self.script("check-install.sh", prefix, "1.2.3", "cli", "OFF", "OFF", ok=False)
+        docs = put(prefix, "share/doc/macromate/api/index.html")
+        self.script("check-install.sh", prefix, "1.2.3", "full", "ON", "OFF")
+        self.script("check-install.sh", prefix, "1.2.3", "full", "OFF", "OFF", ok=False)
+        shutil.rmtree(docs.parent)
+        self.script("check-install.sh", prefix, "1.2.3", "full", "OFF", "ON", ok=False)
+        put(prefix, "lib/udev/rules.d/70-macromate.rules")
+        put(prefix, "share/doc/macromate/copyright")
+        put(prefix, "share/licenses/macromate/LICENSE")
+        self.script("check-install.sh", prefix, "1.2.3", "full", "OFF", "ON")
+        self.script("check-uninstall.sh", prefix, ok=False)
+        shutil.rmtree(prefix)
+        self.script("check-uninstall.sh", prefix)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

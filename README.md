@@ -57,6 +57,7 @@ Use these CMake options to control the build:
 | `MACROMATE_BUILD_TUI` | ON | Build `macromate-tui` |
 | `MACROMATE_BUILD_TESTS` | ON | Build and register regression tests |
 | `MACROMATE_BUILD_DOCS` | OFF | Generate API documentation using Doxygen |
+| `MACROMATE_ENABLE_SANITIZERS` | OFF | Enable ASan and UBSan with GCC or Clang |
 
 For example, a standalone CLI build:
 
@@ -70,6 +71,32 @@ Disable CLI, TUI and tests to build only the internal device and logging
 libraries. The options also avoid downloading the corresponding interface
 and testing dependencies. Use `MACROMATE_COMPILE_DEFINITIONS` to optionally
 pass semicolon-separated preprocessor definitions to MacroMate targets.
+
+## Release downloads
+
+Get the combined CLI/TUI package for Linux x86_64 from
+[GitHub Releases](https://github.com/c0un7z3r0/macromate/releases).
+The release workflow targets Ubuntu 24.04/26.04 and Debian 13 (DEB),
+Fedora 44/45 (RPM), and Arch Linux rolling (PKGBUILD and binary package).
+It also builds a portable tar.gz and a committed source tar.gz.
+
+For version 1.0.0, install the matching downloaded native package:
+
+```sh
+sudo apt install ./macromate_1.0.0-1_amd64.deb
+sudo dnf install ./macromate-1.0.0-1.x86_64.rpm
+sudo pacman -U ./macromate-1.0.0-1-x86_64.pkg.tar.zst
+```
+
+Use only the command corresponding to your distribution. Native packages
+install both applications and the udev rule under `/usr/lib/udev/rules.d`;
+reconnect the device after reloading the rules. For the portable archive,
+extract it and run the applications in its `bin/` directory, install the
+HIDAPI hidraw runtime and follow the manual udev instructions below.
+Verify downloaded files against the release's SHA256SUMS.
+
+See the [changelog](CHANGELOG.md), [API documentation](https://c0un7z3r0.github.io/macromate/)
+and [release maintenance guide](docs/releasing.md).
 
 ## Installation
 
