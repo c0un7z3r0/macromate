@@ -39,14 +39,14 @@ View led_view(UiController& controller) {
         layers.push_back(action_button(std::to_string(index + 1), [&, index] {
             state.led_layer = static_cast<int>(index);
         }, [&, index] {
-            return !controller.busy() && state.can_program_led() &&
+            return !controller.busy() && state.navigation.page() == Page::Led && state.can_program_led() &&
                 index < state.descriptor->capabilities.max_layers;
         }, [&, index] { return state.led_layer == static_cast<int>(index); }));
     }
     for (const auto option : led_mode_options) {
         modes.push_back(std::make_shared<LedRadioEntry>(
             std::string(option.label),
-            [&, option] { return !controller.busy() && state.led.mode_enabled(option.value); },
+            [&, option] { return !controller.busy() && state.navigation.page() == Page::Led && state.led.mode_enabled(option.value); },
             [&, option] { return state.led.mode() == option.value; },
             [&, option] {
                 if (state.led.select_mode(option.value)) LOG_D("LED mode selected: {}", option.label);
@@ -56,7 +56,7 @@ View led_view(UiController& controller) {
         const auto option = led_color_options[index];
         auto entry = std::make_shared<LedRadioEntry>(
             std::string(option.label),
-            [&, option] { return !controller.busy() && state.led.color_enabled(option.value); },
+            [&, option] { return !controller.busy() && state.navigation.page() == Page::Led && state.led.color_enabled(option.value); },
             [&, option] { return state.led.color() == option.value; },
             [&, option] {
                 if (state.led.select_color(option.value)) LOG_D("LED color selected: {}", option.label);
@@ -85,7 +85,7 @@ View led_view(UiController& controller) {
     auto right_column = Container::Vertical(right, &indices->right);
     auto columns = Container::Horizontal({mode_column, left_column, right_column}, &indices->column);
     auto program = action_button("Program LEDs", [&] { controller.program_led(); },
-        [&] { return !controller.busy() && state.can_program_led(); });
+        [&] { return !controller.busy() && state.navigation.page() == Page::Led && state.can_program_led(); });
     auto container = Container::Vertical({layer_navigation, columns, program});
 
     Components focus_order = layers;

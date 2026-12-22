@@ -1,0 +1,28 @@
+# Generated from CMake; enable with MACROMATE_BUILD_DOCS.
+PROJECT_NAME           = "MacroMate"
+PROJECT_NUMBER         = "@PROJECT_VERSION@"
+OUTPUT_DIRECTORY       = "@MACROMATE_DOCS_OUTPUT_DIR@"
+INPUT                  = "@PROJECT_SOURCE_DIR@/README.md" \
+                         "@PROJECT_SOURCE_DIR@/docs/config-bindings.md" \
+                         "@PROJECT_SOURCE_DIR@/macromate-lib/include" \
+                         "@PROJECT_SOURCE_DIR@/macromate-lib/src" \
+                         "@PROJECT_SOURCE_DIR@/macromate-logging/include" \
+                         "@PROJECT_SOURCE_DIR@/macromate-logging/src" \
+                         "@PROJECT_SOURCE_DIR@/macromate-cli/include" \
+                         "@PROJECT_SOURCE_DIR@/macromate-cli/src" \
+                         "@PROJECT_SOURCE_DIR@/macromate-tui/include" \
+                         "@PROJECT_SOURCE_DIR@/macromate-tui/src" \
+                         "@CMAKE_CURRENT_BINARY_DIR@/generated"
+USE_MDFILE_AS_MAINPAGE = "@PROJECT_SOURCE_DIR@/README.md"
+FILE_PATTERNS          = *.hpp *.cpp *.md
+RECURSIVE              = YES
+STRIP_FROM_PATH        = "@PROJECT_SOURCE_DIR@"
+MARKDOWN_SUPPORT       = YES
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
+QUIET                  = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_IF_UNDOCUMENTED   = NO

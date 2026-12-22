@@ -10,9 +10,9 @@ std::string yes_no(bool value) { return value ? "Yes" : "No"; }
 View configuration_view(UiController& controller) {
     using namespace ftxui;
     auto read = action_button("Read from device", [&] { controller.read(); },
-        [&] { return !controller.busy() && controller.state.can_read(); });
+        [&] { return !controller.busy() && controller.state.navigation.page() == Page::Configuration && controller.state.can_read(); });
     auto write = action_button("Write to device", [&] { controller.write(); },
-        [&] { return !controller.busy() && controller.state.can_write(); });
+        [&] { return !controller.busy() && controller.state.navigation.page() == Page::Configuration && controller.state.can_write(); });
     auto actions = Container::Vertical({read, write});
 
     auto component = Renderer(actions, [&, read, write] {

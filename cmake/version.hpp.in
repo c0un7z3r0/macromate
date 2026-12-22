@@ -1,0 +1,10 @@
+#pragma once
+
+namespace macromate {
+
+/// Semantic project version generated from the top-level CMake project.
+inline constexpr char version[] = "@PROJECT_VERSION@";
+/// Shared CLI and TUI version identifier.
+inline constexpr char version_string[] = "MacroMate @PROJECT_VERSION@";
+
+} // namespace macromate

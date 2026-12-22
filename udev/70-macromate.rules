@@ -1,0 +1,5 @@
+# MacroMate HID access for active local sessions (systemd-logind).
+# Install before 73-seat-late.rules so that uaccess ACLs are applied.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1189", ATTRS{idProduct}=="8840", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1189", ATTRS{idProduct}=="8842", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1189", ATTRS{idProduct}=="8890", TAG+="uaccess"

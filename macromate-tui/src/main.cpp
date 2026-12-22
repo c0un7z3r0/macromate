@@ -5,12 +5,14 @@
 
 #include <quill/Frontend.h>
 #include "logger.hpp"
+#include "macromate/version.hpp"
 #include "ftxui_log_sink.hpp"
 #include "interactive_interface.hpp"
 #include "tui_options.hpp"
 
 int main(int argc, char** argv) {
     CLI::App app{"MacroMate TUI"};
+    app.set_version_flag("--version", macromate::version_string);
     TuiOptions options;
     options.setup(app);
     CLI11_PARSE(app, argc, argv);

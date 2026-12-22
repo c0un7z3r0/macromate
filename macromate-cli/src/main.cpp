@@ -5,6 +5,7 @@
 #include <quill/Frontend.h>
 #include <quill/sinks/ConsoleSink.h>
 #include "logger.hpp"
+#include "macromate/version.hpp"
 #include "console_log_colors.hpp"
 #include "cli_options.hpp"
 #include "read_device_command.hpp"
@@ -13,6 +14,7 @@
 
 int main(int argc, char** argv) {
     CLI::App app{"MacroMate CLI"};
+    app.set_version_flag("--version", macromate::version_string);
     CliOptions options;
     options.setup(app);
     ReadDeviceCommand read;

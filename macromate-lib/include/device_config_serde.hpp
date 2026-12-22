@@ -10,6 +10,7 @@
 #include <glaze/core/context.hpp>
 
 #include "device_config_structs.hpp"
+#include "config_write_policy.hpp"
 
 /// Configuration formats selected by filename extension.
 enum DeviceConfigFileType {
@@ -86,7 +87,8 @@ class DeviceConfigSerDe {
         void set_config_file(const std::string& config_file);
 
         /// Validate and atomically save a configuration without replacing a valid file on failure.
-        void serialize_device_config(const DeviceConfig& config);
+        void serialize_device_config(const DeviceConfig& config,
+            ConfigWritePolicy policy = ConfigWritePolicy::ReplaceExisting);
         /// Read into a temporary object and validate before replacing the caller’s configuration.
         void deserialize_device_config(DeviceConfig& config);
 

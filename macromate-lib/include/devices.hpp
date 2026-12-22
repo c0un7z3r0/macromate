@@ -89,13 +89,14 @@ OperationResult run_device_operation(std::string_view operation, std::string_vie
 /// Read every supported layer and atomically save the configuration.
 inline OperationResult read_device_config_result(uint16_t vid, uint16_t pid, const std::string& file_name,
     std::string_view path = {}, std::string_view serial = {},
-    const ProgressCallback& progress = {}) {
+    const ProgressCallback& progress = {},
+    ConfigWritePolicy policy = ConfigWritePolicy::ReplaceExisting) {
     return run_device_operation("Configuration read failed", "Configuration read successfully.", [&] {
         report_progress(progress, "Finding device");
         auto device = DeviceFactory::enumerate_and_create(vid, pid, path, serial);
         auto config = device->fetch_device_config(progress);
         report_progress(progress, "Saving configuration");
-        DeviceConfigSerDe(file_name).serialize_device_config(config);
+        DeviceConfigSerDe(file_name).serialize_device_config(config, policy);
     });
 }
 

@@ -15,6 +15,16 @@ namespace macromate::tui {
 
 enum class StatusKind { Neutral, Success, Error };
 
+/// Display details of the exact pending action, captured before confirmation.
+struct ConfirmationInfo {
+    std::string title;
+    std::string device;
+    std::string hid_path;
+    std::string path;
+    std::string detail;
+    std::string action;
+};
+
 /// Main-thread-only state shared by the workspace and individual views.
 struct UiState {
     const logging::Verbosity log_verbosity;
@@ -30,6 +40,7 @@ struct UiState {
     int device_index = 0;
     LedSettings led;
     int led_layer = 0;
+    std::optional<ConfirmationInfo> confirmation;
 
     explicit UiState(logging::Verbosity verbosity = logging::Verbosity::Normal)
         : log_verbosity(verbosity) { led.set_capabilities({}); }

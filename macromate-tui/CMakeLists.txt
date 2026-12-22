@@ -4,6 +4,7 @@ add_library(macromate-tui-ui OBJECT
     src/ui_controller.cpp
     src/ui_layout.cpp
     src/views/configuration_view.cpp
+    src/views/confirmation_view.cpp
     src/views/device_view.cpp
     src/views/file_view.cpp
     src/views/led_view.cpp

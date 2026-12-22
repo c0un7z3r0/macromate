@@ -148,3 +148,33 @@ TEST(TuiWorkspace, LogFiltersMatchVerbosityAndFitCompactLayout) {
         }
     }
 }
+
+TEST(TuiWorkspace, ConfirmationFitsAndEnterDefaultsToCancel) {
+    UiController controller([] {});
+    LogHistory history;
+    ASSERT_TRUE(controller.state.select_device(device_8842()));
+    controller.state.file = "/home/user/macropad/config.toml";
+    TerminalSize terminal{44, 21};
+    bool quit = false;
+    auto ui = workspace(controller, history, [&] { return terminal; }, true, [&] { quit = true; });
+    draw(ui, terminal);
+    controller.write();
+    expect_text(draw(ui, terminal), {"Write configuration to device?", "hid-test",
+        "config.toml", "Cancel", "Write", "Esc: cancel"});
+    EXPECT_TRUE(ui->OnEvent(Event::F2));
+    EXPECT_EQ(controller.state.navigation.page(), Page::Confirmation);
+    EXPECT_TRUE(ui->OnEvent(Event::Return));
+    EXPECT_EQ(controller.state.navigation.page(), Page::Configuration);
+    EXPECT_FALSE(controller.state.confirmation);
+    EXPECT_FALSE(controller.busy());
+
+    controller.state.navigation.select_tab(Page::Led);
+    controller.program_led();
+    expect_text(draw(ui, terminal), {"Program LEDs?", "Layer: 1", "Cancel", "Program LEDs"});
+    terminal = {30, 12};
+    expect_text(draw(ui, terminal), {"Terminal too small", "Esc: cancel"});
+    EXPECT_TRUE(ui->OnEvent(Event::Escape));
+    EXPECT_EQ(controller.state.navigation.page(), Page::Led);
+    EXPECT_FALSE(controller.state.confirmation);
+    EXPECT_FALSE(quit);
+}

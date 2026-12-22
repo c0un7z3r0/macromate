@@ -7,6 +7,7 @@
 namespace macromate::tui {
 
 View configuration_view(UiController& controller);
+View confirmation_view(UiController& controller);
 View device_view(UiController& controller);
 View file_view(UiController& controller);
 View led_view(UiController& controller);

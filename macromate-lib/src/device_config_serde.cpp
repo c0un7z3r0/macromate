@@ -37,7 +37,7 @@ void DeviceConfigSerDe::set_config_file(const std::string& config_file) {
     }
 }
 
-void DeviceConfigSerDe::serialize_device_config(const DeviceConfig& config) {
+void DeviceConfigSerDe::serialize_device_config(const DeviceConfig& config, ConfigWritePolicy policy) {
     validate_config_shape(config);
     if (config_file_type == DeviceConfigFileType::Unknown) {
         throw std::runtime_error("Unknown configuration file format: " + config_file);
@@ -56,7 +56,7 @@ void DeviceConfigSerDe::serialize_device_config(const DeviceConfig& config) {
                 throw std::runtime_error("Failed to serialize the button array.");
             }
         }
-    });
+    }, policy);
 }
 
 void DeviceConfigSerDe::deserialize_device_config(DeviceConfig& config) {

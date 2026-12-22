@@ -7,13 +7,17 @@
 
 namespace macromate::tui {
 
-enum class Page { Configuration, Led, Logs, Devices, File };
+enum class Page { Configuration, Led, Logs, Devices, File, Confirmation };
 
 constexpr bool is_picker(Page page) noexcept {
     return page == Page::Devices || page == Page::File;
 }
 
-/// Navigation retains the active workspace tab while a picker is open.
+constexpr bool is_modal(Page page) noexcept {
+    return is_picker(page) || page == Page::Confirmation;
+}
+
+/// Navigation retains the active workspace tab while a picker or confirmation is open.
 struct Navigation {
     int index = static_cast<int>(Page::Configuration); // FTXUI Container::Tab selector.
     Page workspace = Page::Configuration;
@@ -21,17 +25,25 @@ struct Navigation {
     [[nodiscard]] Page page() const noexcept { return static_cast<Page>(index); }
 
     void select_tab(Page tab) noexcept {
-        if (is_picker(tab)) return;
+        if (is_modal(tab) || is_modal(page())) return;
         workspace = tab;
         index = static_cast<int>(tab);
     }
 
     void open_picker(Page picker) noexcept {
-        if (is_picker(picker) && !is_picker(page())) index = static_cast<int>(picker);
+        if (is_picker(picker) && !is_modal(page())) index = static_cast<int>(picker);
     }
 
     void close_picker() noexcept {
         if (is_picker(page())) index = static_cast<int>(workspace);
+    }
+
+    void open_confirmation() noexcept {
+        if (!is_modal(page())) index = static_cast<int>(Page::Confirmation);
+    }
+
+    void close_confirmation() noexcept {
+        if (page() == Page::Confirmation) index = static_cast<int>(workspace);
     }
 };
 

@@ -21,12 +21,16 @@ supported by the 8890 protocol. There is no `--layers` CLI option.
 
 On Linux, configuration saves use a same-directory temporary file and an
 atomic rename. A failure before the rename leaves the existing file intact.
-Symbolic links are not accepted as destinations. This is not a guarantee of
+Symbolic links are not accepted as destinations. The TUI requires confirmation
+for existing files and uses an atomic no-replace rename when reading to a new
+file (the Linux filesystem must support that operation). The CLI retains its
+normal replacement behavior. This is not a guarantee of
 durability after sudden power loss; the directory is not separately synced.
 
 HID writes are not transactional: if transmission fails after writing begins,
 the device may be partially modified. The TUI displays progress and prevents
-parallel operations. It does not support cancellation during a write.
+parallel operations. Configuration and LED writes require explicit TUI
+confirmation before starting. Cancellation is not supported after a write begins.
 
 ## LED settings
 

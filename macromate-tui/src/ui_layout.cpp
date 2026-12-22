@@ -1,5 +1,6 @@
 #include "ui_views.hpp"
 #include "logger.hpp"
+#include "macromate/version.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,12 +31,15 @@ std::string device_label(const UiState& state) {
 
 /// Keep callbacks and focus order alive as long as the frame's components.
 struct WorkspaceData {
-    std::array<View, 5> views;
+    std::array<View, 6> views;
     ftxui::Components tab_buttons;
     ftxui::Component choose_device, choose_file, exit;
     std::optional<Page> last_page;
 
     ftxui::Components focus_order(Page page) const {
+        if (page == Page::Confirmation) {
+            return views[static_cast<std::size_t>(page)].tab_order;
+        }
         ftxui::Components order{choose_device, choose_file};
         order.insert(order.end(), tab_buttons.begin(), tab_buttons.end());
         const auto& local = views[static_cast<std::size_t>(page)].tab_order;
@@ -72,7 +76,7 @@ ftxui::Component workspace(UiController& controller, const LogHistory& history,
     using namespace ftxui;
     auto& state = controller.state;
     auto data = std::make_shared<WorkspaceData>();
-    auto enabled = [&] { return !controller.busy() && !is_picker(state.navigation.page()); };
+    auto enabled = [&] { return !controller.busy() && !is_modal(state.navigation.page()); };
 
     data->choose_device = action_button([&] {
         return state.layout.compact ? "Select" : "Select device";
@@ -92,10 +96,11 @@ ftxui::Component workspace(UiController& controller, const LogHistory& history,
     data->exit = action_button("Exit", [quit] {
         LOG_D("Exit requested.");
         quit();
-    }, [&] { return !controller.busy(); });
+    }, [&] { return !controller.busy() && state.navigation.page() != Page::Confirmation; });
 
     data->views = {configuration_view(controller), led_view(controller),
-                   log_view(controller, history), device_view(controller), file_view(controller)};
+                   log_view(controller, history), device_view(controller), file_view(controller),
+                   confirmation_view(controller)};
 
     Components pages;
     for (const auto& view : data->views) pages.push_back(view.component);
@@ -115,7 +120,8 @@ ftxui::Component workspace(UiController& controller, const LogHistory& history,
             return vbox({
                 paragraph("Terminal too small.") | center,
                 paragraph("Resize to at least 44 x 21.") | center,
-                paragraph(controller.busy() ? "Operation in progress." : "Esc: exit") | center,
+                paragraph(controller.busy() ? "Operation in progress." :
+                    state.navigation.page() == Page::Confirmation ? "Esc: cancel" : "Esc: exit") | center,
             }) | center | size(WIDTH, EQUAL, layout.width) | size(HEIGHT, EQUAL, layout.height);
         }
         data->update_focus(state.navigation.page());
@@ -162,7 +168,7 @@ ftxui::Component workspace(UiController& controller, const LogHistory& history,
         status_elements.push_back(data->exit->Render());
 
         return vbox({
-            text("MacroMate") | bold | color(Color::Cyan) | hcenter,
+            text(macromate::version_string) | bold | color(Color::Cyan) | hcenter,
             hbox({text(device_text), filler(), data->choose_device->Render()}),
             hbox({text(file_text), filler(), data->choose_file->Render()}),
             separator(),
@@ -181,11 +187,23 @@ ftxui::Component workspace(UiController& controller, const LogHistory& history,
         // Completion events must not activate the newly displayed controls.
         if (was_busy) return true;
         if (state.layout.too_small) {
-            if (event == Event::Escape && !controller.busy()) quit();
+            if (event == Event::Escape && !controller.busy()) {
+                if (state.navigation.page() == Page::Confirmation) controller.cancel_confirmation();
+                else quit();
+            }
             return true;
         }
         data->update_focus(state.navigation.page());
-        if (is_picker(state.navigation.page())) {
+        if (state.navigation.page() == Page::Confirmation) {
+            if (event == Event::Escape) {
+                controller.cancel_confirmation();
+                data->update_focus(state.navigation.page());
+                return true;
+            }
+            // Only modal controls can receive focus or actions; tab shortcuts
+            // are ignored until the confirmation has been resolved.
+            if (event == Event::F1 || event == Event::F2 || event == Event::F3) return true;
+        } else if (is_picker(state.navigation.page())) {
             if (event == Event::Escape) {
                 controller.cancel_picker();
                 data->update_focus(state.navigation.page());

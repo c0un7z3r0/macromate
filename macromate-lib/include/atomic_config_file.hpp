@@ -1,6 +1,9 @@
 #pragma once
 
+#include "config_write_policy.hpp"
+
 #include <cerrno>
+#include <cstdio>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -15,7 +18,8 @@
 /// POSIX (the current hidapi-hidraw build target). The old file is untouched
 /// if serialization, flushing or rename fails.
 template<class Writer>
-void atomic_config_write(const std::filesystem::path& destination, Writer&& writer) {
+void atomic_config_write(const std::filesystem::path& destination, Writer&& writer,
+                         ConfigWritePolicy policy = ConfigWritePolicy::ReplaceExisting) {
     namespace fs = std::filesystem;
     if (destination.empty() || destination.filename().empty()) {
         throw std::runtime_error("No configuration file specified.");
@@ -29,6 +33,10 @@ void atomic_config_write(const std::filesystem::path& destination, Writer&& writ
     const bool replacing = fs::exists(previous);
     if (replacing && !fs::is_regular_file(previous)) {
         throw std::runtime_error("Configuration destination must be a regular file: " + destination.string());
+    }
+
+    if (replacing && policy == ConfigWritePolicy::CreateNew) {
+        throw std::runtime_error("Configuration file already exists: " + destination.string());
     }
 
     const auto parent = destination.has_parent_path() ? destination.parent_path() : fs::path(".");
@@ -61,6 +69,16 @@ void atomic_config_write(const std::filesystem::path& destination, Writer&& writ
     if (sync_result < 0) throw std::system_error(errno, std::generic_category(), "Synchronizing configuration file");
     temporary.fd = -1;
     if (::close(fd) < 0) throw std::system_error(errno, std::generic_category(), "Closing configuration file");
-    fs::rename(temp_path, destination); // atomic replacement on the same filesystem
+    if (policy == ConfigWritePolicy::CreateNew) {
+        // On Linux, commit atomically without overwriting even a destination
+        // created while the device was being read or the file serialized.
+        if (::renameat2(AT_FDCWD, temp_path.c_str(), AT_FDCWD, destination.c_str(),
+                        RENAME_NOREPLACE) < 0) {
+            throw std::system_error(errno, std::generic_category(),
+                "Committing new configuration file without replacement");
+        }
+    } else {
+        fs::rename(temp_path, destination);
+    }
     temporary.committed = true;
 }

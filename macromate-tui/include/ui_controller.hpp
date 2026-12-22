@@ -31,6 +31,9 @@ public:
     void read();
     void write();
     void program_led();
+    /// Start the captured operation once, or discard it without touching HID.
+    void confirm();
+    void cancel_confirmation();
     void poll();
 
 private:

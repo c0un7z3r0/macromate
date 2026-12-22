@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
-project(MacroMate LANGUAGES CXX)
+project(MacroMate VERSION 1.0.0 LANGUAGES CXX)
+
+include(GNUInstallDirs)
 
 # Force C++23
 set(CMAKE_CXX_STANDARD 23)
@@ -12,8 +14,12 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 option(MACROMATE_BUILD_CLI "Build the command-line application" ON)
 option(MACROMATE_BUILD_TUI "Build the terminal interface" ON)
 option(MACROMATE_BUILD_TESTS "Build regression tests" ON)
+option(MACROMATE_BUILD_DOCS "Build Doxygen HTML documentation" OFF)
 set(MACROMATE_COMPILE_DEFINITIONS "" CACHE STRING "Semicolon-separated preprocessor definitions for MacroMate targets")
+configure_file(cmake/version.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/macromate/version.hpp" @ONLY)
 add_library(macromate-build-options INTERFACE)
+target_include_directories(macromate-build-options INTERFACE
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>")
 target_compile_definitions(macromate-build-options INTERFACE ${MACROMATE_COMPILE_DEFINITIONS})
 
 # Find the pkg-config tool to help locate hidapi
@@ -29,6 +35,7 @@ pkg_check_modules(HIDAPI REQUIRED IMPORTED_TARGET hidapi-hidraw)
 # Add Magic Enum via CPM
 CPMAddPackage(
     NAME magic_enum
+    EXCLUDE_FROM_ALL YES
     GITHUB_REPOSITORY Neargye/magic_enum
     VERSION 0.9.8
 )
@@ -36,6 +43,7 @@ CPMAddPackage(
 # Glaze SerDe via CPM
 CPMAddPackage(
     NAME glaze
+    EXCLUDE_FROM_ALL YES
     GITHUB_REPOSITORY stephenberry/glaze
     GIT_TAG v8.3.0
 )
@@ -43,6 +51,7 @@ CPMAddPackage(
 # Quill logger via CPM
 CPMAddPackage(
     NAME Quill
+    EXCLUDE_FROM_ALL YES
     GITHUB_REPOSITORY odygrd/quill
     GIT_TAG v13.0.0
     OPTIONS
@@ -53,6 +62,7 @@ if(MACROMATE_BUILD_TUI)
     # FTXUI via CPM
     CPMAddPackage(
         NAME ftxui
+        EXCLUDE_FROM_ALL YES
         GITHUB_REPOSITORY ArthurSonzogni/FTXUI
         VERSION 7.0.3
         OPTIONS
@@ -65,6 +75,7 @@ if(MACROMATE_BUILD_CLI OR MACROMATE_BUILD_TUI)
     # CLI11 via CPM
     CPMAddPackage(
         NAME CLI11
+        EXCLUDE_FROM_ALL YES
         GITHUB_REPOSITORY CLIUtils/CLI11
         GIT_TAG v2.7.2
     )
@@ -75,6 +86,7 @@ if(MACROMATE_BUILD_TESTS)
     # GoogleTest via CPM
     CPMAddPackage(
         NAME googletest
+        EXCLUDE_FROM_ALL YES
         GITHUB_REPOSITORY google/googletest
         GIT_TAG v1.18.0
         VERSION 1.18.0
@@ -145,3 +157,29 @@ foreach(pkg IN LISTS CPM_PACKAGES)
     endif()
 endforeach()
 
+
+# Install only the selected applications; the static libraries are internal.
+if(TARGET macromate-cli)
+    install(TARGETS macromate-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+if(TARGET macromate-tui)
+    install(TARGETS macromate-tui RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+install(FILES README.md LICENSE "${THIRD_PARTY_NOTICES_FILE}"
+    DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(FILES docs/config-bindings.md DESTINATION "${CMAKE_INSTALL_DOCDIR}/docs")
+# Stage the rules as data; never modify /etc or reload udev during installation.
+install(FILES udev/70-macromate.rules DESTINATION "${CMAKE_INSTALL_DATADIR}/macromate/udev")
+
+if(MACROMATE_BUILD_DOCS)
+    find_package(Doxygen REQUIRED)
+    set(MACROMATE_DOCS_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/docs")
+    configure_file(docs/Doxyfile.in "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile" @ONLY)
+    add_custom_target(macromate-docs ALL
+        COMMAND "${DOXYGEN_EXECUTABLE}" "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Generating MacroMate API documentation"
+        VERBATIM)
+    install(DIRECTORY "${MACROMATE_DOCS_OUTPUT_DIR}/html/"
+        DESTINATION "${CMAKE_INSTALL_DOCDIR}/api" OPTIONAL)
+endif()
