@@ -79,6 +79,7 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
           COMPILER: ${{ matrix.compiler }}
+          FORMAT: ${{ matrix.format }}
         run: |
           case "$IMAGE" in
             ubuntu:*|debian:*)
@@ -87,9 +88,14 @@ jobs:
               if [[ "$IMAGE" == ubuntu:24.04 ]]; then
                 cmake_dependency=python3-venv
               fi
+              extra_packages=()
+              if [[ "$FORMAT" == DEB ]]; then
+                # CPackDeb needs file to identify ELF binaries for dpkg-shlibdeps.
+                extra_packages+=(file)
+              fi
               apt-get install -y --no-install-recommends build-essential "$COMPILER" \
                 "$cmake_dependency" ninja-build pkg-config git ca-certificates libhidapi-dev \
-                dpkg-dev
+                dpkg-dev "${extra_packages[@]}"
               ;;
             fedora:*)
               dnf install -y gcc-c++ cmake ninja-build pkgconf-pkg-config git \

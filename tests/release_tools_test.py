@@ -2,6 +2,7 @@
 """Exercise release helpers without building binaries or accessing hardware."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -122,6 +123,35 @@ class ReleaseToolsTest(unittest.TestCase):
         checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertIn(f"sha256sums=('{checksum}')", (first / "PKGBUILD").read_text())
         self.assertIn("pkgver=1.2.3", (first / "PKGBUILD").read_text())
+
+    def test_deb_preflight_rejects_missing_tools_before_build(self):
+        # Restrict PATH to deterministic tools; no real package build or
+        # CMake installation is needed for either failure scenario.
+        tool_dir = self.work / "tools"
+        tool_dir.mkdir()
+        for name in ("bash", "dirname", "realpath", "uname"):
+            target = shutil.which(name)
+            self.assertIsNotNone(target, name)
+            (tool_dir / name).symlink_to(target)
+        for name in ("cpack", "dpkg-deb", "dpkg-shlibdeps"):
+            put(tool_dir, name, "#!/bin/sh\nexit 0\n", executable=True)
+
+        build_dir = self.work / "build"
+        output_dir = self.work / "out"
+        env = dict(os.environ, PATH=str(tool_dir))
+        cmd = [str(self.repo / "scripts/build-package.sh"), "DEB", "ubuntu24.04",
+               str(build_dir), str(output_dir)]
+        for missing in ("file", "dpkg-shlibdeps"):
+            with self.subTest(missing=missing):
+                result = subprocess.run(cmd, env=env, cwd=self.repo, text=True,
+                                        capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"Missing required DEB packaging tool: {missing}", result.stderr)
+                self.assertFalse(build_dir.exists())
+                self.assertFalse(output_dir.exists())
+                put(tool_dir, "file", "#!/bin/sh\nexit 0\n", executable=True)
+                if (tool_dir / "dpkg-shlibdeps").exists():
+                    (tool_dir / "dpkg-shlibdeps").unlink()
 
     def test_package_names_and_matrix(self):
         expected = {"DEB": "macromate_1.2.3-1_amd64.deb", "RPM": "macromate-1.2.3-1.x86_64.rpm",

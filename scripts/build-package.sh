@@ -15,14 +15,20 @@ output="$(realpath -m -- "$4")"
 compiler="${5:-${CXX:-g++}}"
 [[ "$(uname -m)" == x86_64 ]] || { echo "Only x86_64 release packages are supported" >&2; exit 2; }
 [[ "$target" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "Invalid target label" >&2; exit 2; }
+tools=(cpack)
 case "$generator" in
-    DEB) native=ON; tool=dpkg-deb ;;
-    RPM) native=ON; tool=rpmbuild ;;
-    TGZ) native=OFF; tool=tar ;;
+    DEB) native=ON; tools+=(dpkg-deb dpkg-shlibdeps file) ;;
+    RPM) native=ON; tools+=(rpmbuild) ;;
+    TGZ) native=OFF; tools+=(tar) ;;
     *) echo "Invalid package format: $generator" >&2; exit 2 ;;
 esac
-command -v "$tool" >/dev/null
-command -v cpack >/dev/null
+# Detect missing packaging tools before compiling or running CTest.
+for tool in "${tools[@]}"; do
+    if ! command -v "$tool" >/dev/null; then
+        printf 'Missing required %s packaging tool: %s\n' "$generator" "$tool" >&2
+        exit 1
+    fi
+done
 version="$("$root/scripts/project-version.sh")"
 export MACROMATE_BUILD_TESTS=ON MACROMATE_BUILD_DOCS=OFF MACROMATE_ENABLE_SANITIZERS=OFF
 export MACROMATE_INSTALL_NATIVE_RULES="$native"

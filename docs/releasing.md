@@ -113,7 +113,9 @@ python3 tests/release_tools_test.py
 ```
 
 In Ubuntu 24.04, install GCC 14, build-essential, Ninja, Git,
-pkg-config, libhidapi-dev, dpkg-dev and python3-venv. The system CMake
+pkg-config, libhidapi-dev, dpkg-dev and python3-venv. For DEB packaging,
+also install `file` so CPack can detect ELF binaries and compute shared
+library dependencies using dpkg-shlibdeps. The system CMake
 3.28 is too old for Glaze 8.3.0. Use CMake 3.31 or newer, or install the
 same pinned CMake 3.31.10 toolchain as the release workflow into a
 private virtual environment. This provides cmake, ctest and cpack
