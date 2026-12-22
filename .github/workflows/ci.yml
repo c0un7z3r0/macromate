@@ -45,6 +45,18 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends build-essential clang cmake ninja-build \
             pkg-config git ca-certificates libhidapi-dev doxygen
+      - name: Install and verify Clang sanitizer runtime
+        if: matrix.sanitizers == 'ON'
+        run: |
+          set -euo pipefail
+          # Compiler-RT is recommended by Clang, but not installed with
+          # --no-install-recommends. The metapackage tracks default Clang.
+          apt-get install -y --no-install-recommends libclang-rt-dev
+          smoke="$(mktemp -d)"
+          trap 'rm -rf -- "$smoke"' EXIT
+          printf 'int main() { return 0; }\n' | clang++ -x c++ - \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -o "$smoke/check"
+          "$smoke/check"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
