@@ -1,0 +1,32 @@
+{
+    "version": 3,
+    "configurePresets": [
+      {
+        "name": "clang-debug-opt",
+        "displayName": "Clang Debug with options",
+        "inherits": ["clang-debug"],
+        "cacheVariables": {
+          "MY_CUSTOM_OPTION": "ON"
+        }
+      },
+      {
+        "name": "clang-release-opt",
+        "displayName": "Clang Release with options",
+        "inherits": ["clang-release"],
+        "cacheVariables": {
+          "MY_CUSTOM_OPTION": "OFF"
+        }
+      }
+    ],
+    "buildPresets": [
+      {
+        "name": "clang-debug-opt",
+        "configurePreset": "clang-debug-opt"
+      },
+      {
+        "name": "clang-release-opt",
+        "configurePreset": "clang-release-opt"
+      }
+    ]
+  }
+  

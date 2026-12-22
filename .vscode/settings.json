@@ -1,5 +1,4 @@
 {
     "cmake.useCMakePresets": "always",
     "cmake.configureOnOpen": true
-  }
-  
+}
