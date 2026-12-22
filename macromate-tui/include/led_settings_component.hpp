@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <ftxui/component/component_base.hpp>
@@ -10,15 +11,17 @@
 #include <ftxui/component/mouse.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/box.hpp>
+#include <ftxui/screen/color.hpp>
 
 /// A radio entry which remains visible when disabled, but cannot take focus
 /// or handle keyboard/mouse selection. Multiple columns can share one value.
 class LedRadioEntry final : public ftxui::ComponentBase {
 public:
     LedRadioEntry(std::string label, std::function<bool()> enabled,
-                  std::function<bool()> selected, std::function<void()> select)
+                  std::function<bool()> selected, std::function<void()> select,
+                  std::optional<ftxui::Color> swatch = std::nullopt)
         : label_(std::move(label)), enabled_(std::move(enabled)),
-          selected_(std::move(selected)), select_(std::move(select)) {}
+          selected_(std::move(selected)), select_(std::move(select)), swatch_(swatch) {}
 
     bool Focusable() const override {
         return enabled_();
@@ -26,7 +29,15 @@ public:
 
     ftxui::Element OnRender() override {
         using namespace ftxui;
-        auto element = text(std::string(selected_() ? "◉ " : "○ ") + label_);
+        auto marker = std::string(selected_() ? "◉ " : "○ ");
+        Element element;
+        if (swatch_) {
+            auto square = text("■");
+            if (enabled_()) square = square | color(*swatch_);
+            element = hbox({text(marker), square, text(" " + label_)});
+        } else {
+            element = text(marker + label_);
+        }
         if (!enabled_()) {
             element = element | dim;
         } else if (Focused()) {
@@ -60,6 +71,7 @@ private:
     std::function<bool()> enabled_;
     std::function<bool()> selected_;
     std::function<void()> select_;
+    std::optional<ftxui::Color> swatch_;
     ftxui::Box box_{};
 };
 

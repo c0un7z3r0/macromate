@@ -21,7 +21,7 @@ ctest --test-dir build/clang-debug --output-on-failure
 
 The two applications and test executables are located in the `bin/` subdirectory of the preset's build directory. To build just the device and logging libraries, configure with `-DMACROMATE_BUILD_CLI=OFF -DMACROMATE_BUILD_TUI=OFF -DMACROMATE_BUILD_TESTS=OFF`. These switches also avoid downloading the corresponding UI and testing dependencies.
 
-Use `MACROMATE_COMPILE_DEFINITIONS` for semicolon-separated preprocessor definitions applied to MacroMate targets (including tests), e.g. `-DMACROMATE_COMPILE_DEFINITIONS="MY_CUSTOM_OPTION=1;ANOTHER_OPTION=42"`. The supplied user presets demonstrate the mechanism.
+Use `MACROMATE_COMPILE_DEFINITIONS` to optionally pass semicolon-separated preprocessor definitions to MacroMate targets (including tests). No custom definitions are enabled by default.
 
 ## Applications
 
@@ -43,5 +43,18 @@ Both applications accept the same logging switches:
 | `--trace` | Trace (all trace levels, including complete TX/RX reports and serialized configuration dumps) |
 
 Trace takes precedence when both switches are specified. The CLI writes to the console and `macromate-cli.log`; the TUI writes to its own log viewer and `macromate-tui.log`. Files rotate at 10 MiB or daily at 23:30, retaining up to five backups. Log files are relative to the current working directory.
+
+### TUI workspace
+
+The device and configuration file stay visible above the Configuration, LED settings
+and Logs tabs. Use F1/F2/F3 to switch tabs, Tab or Shift+Tab to move between controls,
+and Enter or the mouse to activate them. Escape returns from a device/file picker
+to the previous tab. The log viewer offers Info+ and Warning+ filters, plus Debug+ with `--verbose` or Trace+ with `--trace`. The filters do not change the logging session’s capture level. The viewer supports Follow, arrow keys, Page Up/Down,
+Home/End and the mouse wheel; complete trace reports are also available in the log file.
+
+The workspace adapts to the terminal size in both modes. Normal terminal-output mode
+keeps short pages compact; fullscreen uses all available rows and columns. The LED
+palette retains three columns, with unavailable modes/colors dimmed. A terminal of
+at least 44 columns by 21 rows is required.
 
 See [configuration bindings](docs/config-bindings.md) for the configuration grammar.

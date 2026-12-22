@@ -3,35 +3,133 @@
   "configurePresets": [
     {
       "name": "clang-debug-opt",
-      "displayName": "Clang Debug with options",
-      "description": "Clang debug build with custom options",
+      "displayName": "Clang Debug — Full (CLI, TUI, Tests)",
+      "description": "Build both applications and all regression tests.",
       "inherits": [
         "clang-debug"
       ],
       "cacheVariables": {
-        "MACROMATE_COMPILE_DEFINITIONS": "MY_CUSTOM_OPTION=1"
+        "MACROMATE_COMPILE_DEFINITIONS": "",
+        "MACROMATE_BUILD_CLI": "ON",
+        "MACROMATE_BUILD_TUI": "ON",
+        "MACROMATE_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "clang-debug-opt-cli",
+      "displayName": "Clang Debug — CLI only",
+      "description": "Build CLI and required libraries, without tests.",
+      "inherits": [
+        "clang-debug-opt"
+      ],
+      "cacheVariables": {
+        "MACROMATE_BUILD_CLI": "ON",
+        "MACROMATE_BUILD_TUI": "OFF",
+        "MACROMATE_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "clang-debug-opt-tui",
+      "displayName": "Clang Debug — TUI only",
+      "description": "Build TUI and required libraries, without tests.",
+      "inherits": [
+        "clang-debug-opt"
+      ],
+      "cacheVariables": {
+        "MACROMATE_BUILD_CLI": "OFF",
+        "MACROMATE_BUILD_TUI": "ON",
+        "MACROMATE_BUILD_TESTS": "OFF"
       }
     },
     {
       "name": "clang-release-opt",
-      "displayName": "Clang Release with options",
-      "description": "Clang release build with custom options",
+      "displayName": "Clang Release — Full (CLI, TUI, Tests)",
+      "description": "Build both applications and all regression tests.",
       "inherits": [
         "clang-release"
       ],
       "cacheVariables": {
-        "MACROMATE_COMPILE_DEFINITIONS": "MY_CUSTOM_OPTION=0"
+        "MACROMATE_COMPILE_DEFINITIONS": "",
+        "MACROMATE_BUILD_CLI": "ON",
+        "MACROMATE_BUILD_TUI": "ON",
+        "MACROMATE_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "clang-release-opt-cli",
+      "displayName": "Clang Release — CLI only",
+      "description": "Build CLI and required libraries, without tests.",
+      "inherits": [
+        "clang-release-opt"
+      ],
+      "cacheVariables": {
+        "MACROMATE_BUILD_CLI": "ON",
+        "MACROMATE_BUILD_TUI": "OFF",
+        "MACROMATE_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "clang-release-opt-tui",
+      "displayName": "Clang Release — TUI only",
+      "description": "Build TUI and required libraries, without tests.",
+      "inherits": [
+        "clang-release-opt"
+      ],
+      "cacheVariables": {
+        "MACROMATE_BUILD_CLI": "OFF",
+        "MACROMATE_BUILD_TUI": "ON",
+        "MACROMATE_BUILD_TESTS": "OFF"
       }
     }
   ],
   "buildPresets": [
     {
       "name": "clang-debug-opt",
+      "displayName": "Clang Debug — Full (CLI, TUI, Tests)",
       "configurePreset": "clang-debug-opt"
     },
     {
+      "name": "clang-debug-opt-cli",
+      "displayName": "Clang Debug — CLI only",
+      "configurePreset": "clang-debug-opt-cli"
+    },
+    {
+      "name": "clang-debug-opt-tui",
+      "displayName": "Clang Debug — TUI only",
+      "configurePreset": "clang-debug-opt-tui"
+    },
+    {
       "name": "clang-release-opt",
+      "displayName": "Clang Release — Full (CLI, TUI, Tests)",
       "configurePreset": "clang-release-opt"
+    },
+    {
+      "name": "clang-release-opt-cli",
+      "displayName": "Clang Release — CLI only",
+      "configurePreset": "clang-release-opt-cli"
+    },
+    {
+      "name": "clang-release-opt-tui",
+      "displayName": "Clang Release — TUI only",
+      "configurePreset": "clang-release-opt-tui"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "clang-debug-opt",
+      "displayName": "Clang Debug — All tests",
+      "configurePreset": "clang-debug-opt",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "clang-release-opt",
+      "displayName": "Clang Release — All tests",
+      "configurePreset": "clang-release-opt",
+      "output": {
+        "outputOnFailure": true
+      }
     }
   ]
 }

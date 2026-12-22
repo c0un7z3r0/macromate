@@ -18,11 +18,12 @@ int main(int argc, char** argv) {
     try {
         auto history = std::make_shared<LogHistory>();
         auto sink = quill::Frontend::create_or_get_sink<FtxuiLogSink>("macromate_tui_history", history);
-        macromate::logging::LoggerSession logging("macromate-tui.log", options.verbosity(), {sink});
+        const auto verbosity = options.verbosity();
+        macromate::logging::LoggerSession logging("macromate-tui.log", verbosity, {sink});
         try {
             LOG_D("Interactive mode selected.");
             // The UI's workers are joined before the logging session is destroyed.
-            return run_interactive(options.fullscreen, *history);
+            return run_interactive(options.fullscreen, *history, verbosity);
         } catch (const std::exception& e) {
             LOG_E("Interactive session failed: {}", e.what());
             std::cerr << "Interactive session failed: " << e.what() << '\n';

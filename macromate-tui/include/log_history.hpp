@@ -35,6 +35,12 @@ public:
         if (entries_.size() > capacity) entries_.pop_front();
     }
 
+    /// Lightweight update check for the terminal refresh worker.
+    [[nodiscard]] std::uint64_t revision() const {
+        std::lock_guard lock(mutex_);
+        return revision_;
+    }
+
     /// Copy the history only if it has changed since the caller's last snapshot.
     [[nodiscard]] std::optional<LogSnapshot> snapshot_after(std::uint64_t revision) const {
         std::lock_guard lock(mutex_);

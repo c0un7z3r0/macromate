@@ -38,9 +38,11 @@ if(MACROMATE_BUILD_TUI)
         tui/background_operation_test.cpp
         tui/log_history_test.cpp
         tui/tui_options_test.cpp
+        tui/ui_state_test.cpp
+        tui/ui_workspace_test.cpp
     )
     target_include_directories(macromate_tui_tests PRIVATE ../macromate-tui/include)
     target_link_libraries(macromate_tui_tests PRIVATE
-        macromate-lib CLI11::CLI11 ftxui::screen ftxui::component ftxui::dom GTest::gtest_main)
+        macromate-tui-ui CLI11::CLI11 GTest::gtest_main)
     gtest_discover_tests(macromate_tui_tests)
 endif()
